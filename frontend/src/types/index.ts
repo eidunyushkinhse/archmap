@@ -319,6 +319,8 @@ export type ProcessParticipant = Schemas["ParticipantOut"];
 export type ProcessMessage = Schemas["MessageOut"];
 // Чем сломан шаг (пометка на диаграмме и в панели шага).
 export type MessageInvalidReason = NonNullable<ProcessMessage["invalid_reason"]>;
+// Связь схемы, на которую можно поставить шаг (выбор из нескольких подходящих).
+export type StepEdge = Schemas["StepEdgeOut"];
 export type ProcessFragment = Schemas["FragmentOut"];
 export type Channel = Schemas["ChannelOut"];
 // Каталог схем для привязки шага: строки + владелец для подстановки. Считает бэк —

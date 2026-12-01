@@ -5,6 +5,7 @@ import type {
   Channel,
   ExportResponse,
   MessageDocCatalog,
+  StepEdge,
   FragmentCreate,
   FragmentUpdate,
   MessageCreate,
@@ -100,6 +101,12 @@ export const processesApi = {
   // его реализация здесь разошлась бы с первой (та же причина, что у directions).
   messageDocs: (id: string, messageId: string): Promise<MessageDocCatalog> =>
     api.get<MessageDocCatalog>(`/processes/${id}/messages/${messageId}/docs`),
+
+  // Связи, на которые можно поставить шаг. Сам шаг встаёт только на единственную
+  // подходящую, из нескольких выбирают правкой шага (edge_id). Правило подбора — на
+  // бэке, тем же расчётом, что у ввоза и «Восстановить связи».
+  messageEdges: (id: string, messageId: string): Promise<StepEdge[]> =>
+    api.get<StepEdge[]>(`/processes/${id}/messages/${messageId}/edges`),
 
   // Экспорт процесса в Mermaid. Конвертер живёт НА БЭКЕ единственной реализацией
   // (Ф2 архива, решение Р2): прежний фронтовый toMermaid.ts удалён — кнопка,

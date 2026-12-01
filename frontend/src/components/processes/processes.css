@@ -784,6 +784,13 @@ button.seq-doc:focus-visible {
   align-items: center;
   gap: 10px;
 }
+/* Заголовок списка без поиска (выбор связи шага): подпись слева, «свернуть» справа. */
+.sp-picker-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  color: var(--c-fg-muted);
+}
 .sp-picker-head .ds-input {
   flex: 1;
   min-width: 0;

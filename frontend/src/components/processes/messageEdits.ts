@@ -5,9 +5,9 @@ import type { ProcessEditCtx } from "./editCtx";
 import { addFromSnap, freshPartByNode, type MessageSnapshot } from "./stepSnapshot";
 
 // Правки шагов процесса (аудит F-2): добавление из композитора и шаг внутри участника,
-// подпись, привязка схемы, тип канала, удаление, перестановка — каждая с командой
+// подпись, привязка схемы, выбор связи, тип канала, удаление, перестановка — каждая с командой
 // истории. Зовётся на каждом рендере холста: замыкания видят свежий процесс, как и
-// раньше, когда функции жили в теле ProcessCanvas. Подпись, схему, тип связи и удаление
+// раньше, когда функции жили в теле ProcessCanvas. Подпись, схему, связь, её тип и удаление
 // правит панель шага (StepPanel): она не окно, закрывать после правки нечего.
 export function messageEdits({ id, proc, hist, overlays }: ProcessEditCtx) {
   const { detail, reload, setOptimistic, runMutation, sortedMessages, msgById, partById, nodeOfPart, nextOrder } = proc;
@@ -126,6 +126,23 @@ export function messageEdits({ id, proc, hist, overlays }: ProcessEditCtx) {
       });
     }, "Не удалось привязать схему");
   }
+  // Связь под шагом — выбор из нескольких подходящих: сам шаг встаёт только на
+  // единственную. Откат возвращает прежнюю связь, а у шага, который был без связи,
+  // снимает выбор (null).
+  async function linkEdge(mid: string, edgeId: string) {
+    const m = msgById.get(mid);
+    if (!m || m.edge_id === edgeId) return;
+    const prev = m.edge_id ?? null;
+    await runMutation(async () => {
+      // CAS (Д9) — как у подписи и схемы: конфликт → 409 → reload + detail в баннере.
+      await processesApi.updateMessage(id, mid, { edge_id: edgeId, base_version: m.version });
+      hist.push({
+        label: "Связь шага",
+        undo: async () => { await processesApi.updateMessage(id, mid, { edge_id: prev }); },
+        redo: async () => { await processesApi.updateMessage(id, mid, { edge_id: edgeId }); },
+      });
+    }, "Не удалось выбрать связь");
+  }
   // Синхронность КАНАЛА под шагом. Живёт в панели шага, а не в C4-модалке (решение
   // пользователя 2026-08-11): состав плеч — вопрос процесса, в схеме объекта этот
   // признак не нужен. Правит связь целиком, поэтому задевает все шаги на ней —
@@ -179,5 +196,8 @@ export function messageEdits({ id, proc, hist, overlays }: ProcessEditCtx) {
     }, "Не удалось удалить шаг");
   }
 
-  return { handleMessageAdded, createSelfMessage, saveCaption, linkDoc, setChannelSync, removeMessage, reorderMessages };
+  return {
+    handleMessageAdded, createSelfMessage, saveCaption, linkDoc, linkEdge, setChannelSync, removeMessage,
+    reorderMessages,
+  };
 }

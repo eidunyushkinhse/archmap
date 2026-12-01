@@ -276,7 +276,10 @@ export default function ProcessCanvas({
     el.scrollIntoView?.({ block: "center", inline: "center" });
   });
 
-  const { handleMessageAdded, createSelfMessage, saveCaption, linkDoc, setChannelSync, removeMessage, reorderMessages } =
+  const {
+    handleMessageAdded, createSelfMessage, saveCaption, linkDoc, linkEdge, setChannelSync, removeMessage,
+    reorderMessages,
+  } =
     messageEdits(editCtx);
   const { createFragment, resizeFragment, patchBranches, moveBranch, saveBranch, removeFragment } =
     fragmentEdits(editCtx);
@@ -671,6 +674,7 @@ export default function ProcessCanvas({
           onSaveCaption={(caption) => void saveCaption(selectedMsg.id, caption)}
           onSetChannelSync={(edgeId, next) => void setChannelSync(edgeId, next)}
           onLinkDoc={(docId) => void linkDoc(selectedMsg.id, docId)}
+          onLinkEdge={(edgeId) => void linkEdge(selectedMsg.id, edgeId)}
           onOpenDoc={(doc) => openOverlay({ kind: "doc", ...doc })}
           onOpenNode={onOpenNode}
           catalogRev={docCatalogRev}
