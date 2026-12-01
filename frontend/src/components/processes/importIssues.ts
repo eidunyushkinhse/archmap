@@ -19,6 +19,9 @@ export function issuesOf(preview: ProcessImportPreview) {
     matched: preview.participants.filter((p) => !!p.node_id),
     noLink: preview.steps.filter((s) => NO_LINK.has(s.status)),
     docLost: preview.steps.filter((s) => s.doc_status === "unresolved"),
+    // Связь, выбранная шагу строкой «%% archmap-edge:», среди подходящих не нашлась:
+    // шаг встанет по автоподбору, и выбор надо сделать заново.
+    edgeLost: preview.steps.filter((s) => s.edge_status === "unresolved"),
     docKept: preview.steps.filter((s) => s.doc_status === "linked").length,
   };
 }
@@ -39,7 +42,7 @@ export function hasIssues(
   if (!preview) return false;
   const i = issuesOf(preview);
   return i.unmatched.length > 0 || i.noLink.length > 0 || preview.unsupported.length > 0
-    || i.docLost.length > 0 || (keep !== null && keep.m < keep.k);
+    || i.docLost.length > 0 || i.edgeLost.length > 0 || (keep !== null && keep.m < keep.k);
 }
 
 /** Выбранный объект участника: выбор человека, иначе автосопоставление. */
