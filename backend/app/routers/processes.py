@@ -38,18 +38,19 @@ from app.processes import (
     channels_between,
     check_fragment,
     check_step_doc,
+    check_step_edge,
     detach_messages,
     doc_catalog,
-    docs_for_messages,
     fragment_out,
     legal_directions,
     load_nodes,
-    message_out,
+    messages_out,
     participant_node,
     participant_out,
     process_list_items,
     reattach_dangling,
     scope_node_ids,
+    step_edge_choices,
     validate_message,
 )
 from app.schemas.export import ExportResponse
@@ -75,6 +76,7 @@ from app.schemas.process import (
     ProcessUpdate,
     ReattachResult,
     ReorderPayload,
+    StepEdgeOut,
 )
 from app.schemas.process_import import (
     ProcessImportApply,
@@ -472,8 +474,7 @@ def create_message(
     db.add(msg)
     commit_change(db, project, user.id, process=True)
     db.refresh(msg)
-    part_by_id = {p.id: p for p in proc.participants}
-    return message_out(msg, draft.edge, part_by_id, docs_for_messages(db, [msg]), draft.nodes)
+    return messages_out(db, proc, [msg], draft.nodes)[0]
 
 
 # Объявлен ДО /{message_id}, иначе FastAPI примет "reorder" за message_id.
@@ -505,30 +506,15 @@ def reorder_messages(
     for index, mid in enumerate(payload.ids):
         by_id[mid].order = index
     commit_change(db, project, user.id, process=True)
-
-    part_by_id = {p.id: p for p in proc.participants}
-    edge_cache: dict[uuid.UUID, Edge | None] = {}
-
-    def edge_of(eid: uuid.UUID | None) -> Edge | None:
-        if eid is None:
-            return None
-        if eid not in edge_cache:
-            edge_cache[eid] = db.get(Edge, eid)
-        return edge_cache[eid]
-
-    doc_by_id = docs_for_messages(db, proc.messages)
-    all_nodes = load_nodes(db, project.id)  # путь узла схемы в doc_node_path
-    return [
-        message_out(m, edge_of(m.edge_id), part_by_id, doc_by_id, all_nodes)
-        for m in sorted(proc.messages, key=lambda m: m.order)
-    ]
+    return messages_out(db, proc, proc.messages, load_nodes(db, project.id))
 
 
 # Скалярные поля правки шага — применяются как есть. Ссылочные поля в перечень НЕ
 # входят: у каждого своя проверка принадлежности проекту (см. update_message).
 _MESSAGE_SCALARS = ("caption", "order")
-# Ссылочные поля правки шага: каждое проверяется _check_doc и ему подобными.
-_MESSAGE_REFS: tuple[str, ...] = ("doc_id",)
+# Ссылочные поля правки шага: каждое проверяется своей функцией (check_step_doc,
+# check_step_edge) — принадлежность проекту и правила процесса.
+_MESSAGE_REFS: tuple[str, ...] = ("doc_id", "edge_id")
 # Служебные поля контракта — НЕ поля шага: CAS-токен читается и выбрасывается,
 # в setattr не попадает никогда (паттерн update_node / update_doc).
 _MESSAGE_META: tuple[str, ...] = ("base_version",)
@@ -579,6 +565,29 @@ def message_doc_catalog(
     )
 
 
+@router.get(
+    "/{process_id}/messages/{message_id}/edges",
+    response_model=list[StepEdgeOut],
+)
+def message_edges(
+    process_id: uuid.UUID,
+    message_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    project: Project = Depends(get_current_project),
+    _: User = Depends(get_current_user),
+) -> list[StepEdgeOut]:
+    """Связи схемы, на которые можно поставить шаг. Правило то же, что у автоподбора
+    (processes.channel_index). Нужна, когда подходящих несколько: сам шаг встаёт
+    только на единственную, из нескольких выбирают правкой шага (edge_id).
+
+    Читателю ручка открыта, как и каталог схем шага: это знание, а не действие."""
+    proc = _get_process(db, process_id, project)
+    msg = db.get(ProcessMessage, message_id)
+    if msg is None or msg.process_id != proc.id:
+        raise HTTPException(status_code=404, detail="Сообщение не найдено")
+    return step_edge_choices(db, proc, msg, load_nodes(db, project.id))
+
+
 @router.patch("/{process_id}/messages/{message_id}", response_model=MessageOut)
 def update_message(
     process_id: uuid.UUID,
@@ -613,18 +622,16 @@ def update_message(
         with _rules():
             check_step_doc(db, data["doc_id"], project.id)
         msg.doc_id = data["doc_id"]
+    all_nodes = load_nodes(db, project.id)
+    if "edge_id" in data:
+        with _rules():
+            check_step_edge(db, project.id, proc, msg, data["edge_id"], all_nodes)
+        msg.edge_id = data["edge_id"]
     if data:
         msg.version += 1
     commit_change(db, project, user.id, process=True)
     db.refresh(msg)
-    part_by_id = {p.id: p for p in proc.participants}
-    return message_out(
-        msg,
-        db.get(Edge, msg.edge_id) if msg.edge_id else None,
-        part_by_id,
-        docs_for_messages(db, [msg]),
-        load_nodes(db, project.id),
-    )
+    return messages_out(db, proc, [msg], all_nodes)[0]
 
 
 @router.delete(

@@ -24,6 +24,7 @@ import type { DocChoice, ProcessMessage, ProcessParticipant } from "../../types"
 import { ChevronDownIcon } from "../../ui/icons";
 import GrowField from "../../ui/GrowField";
 import { noAutofill } from "../../ui/noAutofill";
+import { STEP_BROKEN_LABEL } from "../nodeTerms";
 import { IcoClose } from "./icons";
 import { stepDoc, type StepDoc } from "./stepDoc";
 import "../../ui/ds.css";
@@ -57,7 +58,7 @@ interface Props {
 // Тип шага словами. Сломанный шаг называет поломку (янтарь, как чип на диаграмме).
 function stepType(msg: ProcessMessage): { text: string; broken: boolean } {
   if (!msg.valid) {
-    return { text: msg.invalid_reason === "leg_gone" ? "связь без ответа" : "связь удалена", broken: true };
+    return { text: STEP_BROKEN_LABEL[msg.invalid_reason ?? "no_edge"], broken: true };
   }
   if (msg.kind === "self") return { text: "Внутри участника", broken: false };
   if (msg.kind === "return") return { text: "Синхронный, ответ", broken: false };

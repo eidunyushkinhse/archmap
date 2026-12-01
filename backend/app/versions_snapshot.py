@@ -200,11 +200,13 @@ def _process_versions(
     project_id: uuid.UUID,
     subtree: set[uuid.UUID] | None,
     all_nodes: dict[uuid.UUID, Node],
-    loaded_edges: set[uuid.UUID],
+    edges: list[Edge],
 ) -> list[ProcessVersion]:
     """Процессы, где участник привязан к узлу поддерева (subtree — None: все процессы
     проекта). Участники, шаги и фрагменты — пачками на все процессы сразу, связи
-    шагов — одним запросом: build_process_detail иначе ходил бы за каждой."""
+    проекта — одним запросом на все процессы: шагу нужны и своя связь, и все
+    подходящие (build_process_detail считает по ним причину и «%% archmap-edge:»).
+    edges — связи снимка: у снимка всего проекта это и есть все связи проекта."""
     query = db.query(BusinessProcess).filter(BusinessProcess.project_id == project_id)
     if subtree is not None:
         query = query.filter(
@@ -217,17 +219,15 @@ def _process_versions(
         selectinload(BusinessProcess.messages),
         selectinload(BusinessProcess.fragments),
     ).all()
-    # Связи шагов, которых ещё нет в сессии: после этой выборки db.get в
-    # build_process_detail берёт их из identity map, без запроса на связь. Список
-    # держим до конца сборки: identity map хранит слабые ссылки, и выброшенный
-    # результат сборщик мусора унёс бы раньше, чем до него дойдёт db.get.
-    step_edges = {m.edge_id for p in procs for m in p.messages if m.edge_id is not None}
-    missing = step_edges - loaded_edges
-    held_edges = db.query(Edge).filter(Edge.id.in_(missing)).all() if missing else []
+    if not procs:
+        return []
+    project_edges = edges if subtree is None else processes.project_edges(db, project_id)
 
     out: list[ProcessVersion] = []
     for proc in _by_id(procs):
-        detail = _stable_detail(processes.build_process_detail(db, proc, all_nodes))
+        detail = _stable_detail(
+            processes.build_process_detail(db, proc, all_nodes, project_edges)
+        )
         out.append(
             ProcessVersion(
                 id=proc.id,
@@ -237,7 +237,6 @@ def _process_versions(
                 mermaid=detail_to_mermaid(detail),
             )
         )
-    del held_edges
     return out
 
 
@@ -294,7 +293,7 @@ def build_snapshot(
             project_id,
             None if root_id is None else subtree,
             all_nodes,
-            {e.id for e in edges},
+            edges,
         ),
     )
 

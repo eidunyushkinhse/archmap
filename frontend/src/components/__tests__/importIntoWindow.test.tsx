@@ -206,6 +206,7 @@ describe("догрузка архива: вид нового языка", () => 
       processes: [{
         process_id: "pr1", name: "Оформление заказа", participants: 3, unbound: 0, messages: 4,
         attached: 4, dangling: 0, self_messages: 0, fragments: 0, unsupported: [], doc_linked: 2, doc_unresolved: 1,
+        edge_linked: 0, edge_unresolved: 0,
       } as IntoApplyOut["processes"][number]],
     });
     await открыть(zip("grafana.zip"));

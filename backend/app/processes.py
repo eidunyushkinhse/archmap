@@ -14,7 +14,7 @@ HTTP-слой лишь валидирует вход, зовёт домен и �
 """
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import func
@@ -40,6 +40,7 @@ from app.schemas.process import (
     ParticipantOut,
     ProcessDetail,
     ProcessListItem,
+    StepEdgeOut,
 )
 from app.tree import ancestors, subtree_ids
 
@@ -124,14 +125,70 @@ def legal_directions(
     канала ответного плеча не существует (legs_for_edge), поэтому обратная сторона
     в набор просто не попадёт — отдельной проверки не нужно.
     """
-    out: set[tuple[uuid.UUID, uuid.UUID]] = set()
+    return {(f, t) for f, t, _leg in channel_index(edges, participant_ids, all_nodes)}
+
+
+# Ключ подбора связи шагу: (узел отправителя, узел получателя, плечо).
+StepKey = tuple[uuid.UUID, uuid.UUID, MessageLeg]
+
+
+def channel_index(
+    edges: Iterable[Edge],
+    participant_ids: set[uuid.UUID],
+    all_nodes: dict[uuid.UUID, Node],
+) -> dict[StepKey, list[Edge]]:
+    """Связи схемы по шагам, которые на них встают: (откуда, куда, плечо) → связи, чьё
+    плечо проецируется ровно на эту пару участников (с учётом вложенных объектов).
+
+    ЕДИНСТВЕННОЕ правило подбора связи шагу. По нему ввоз из текста ставит шаг на
+    связь, «Восстановить связи» подхватывает повисшие, шаг получает причину пустой
+    связи и список связей на выбор, а правка проверяет выбранную. Сам шаг встаёт
+    только на единственную подходящую: из нескольких (между парой бывают и REST, и
+    Kafka, и связи двух компонентов одного контейнера) выбирает человек или агент.
+
+    Один проход по связям на процесс вместо прохода на каждый шаг; проекция конца
+    запоминается — у связей общие концы, а обход предков на каждый конец заново
+    стоил бы глубину дерева на связь.
+    """
+    if not participant_ids:
+        return {}
+    seen: dict[uuid.UUID, uuid.UUID | None] = {}
+
+    def project(node_id: uuid.UUID) -> uuid.UUID | None:
+        if node_id not in seen:
+            seen[node_id] = resolve_to_participant(node_id, participant_ids, all_nodes)
+        return seen[node_id]
+
+    out: dict[StepKey, list[Edge]] = {}
     for edge in edges:
         for leg in legs_for_edge(edge):
-            f = resolve_to_participant(leg.from_id, participant_ids, all_nodes)
-            t = resolve_to_participant(leg.to_id, participant_ids, all_nodes)
+            f = project(leg.from_id)
+            t = project(leg.to_id)
             if f is not None and t is not None and f != t:
-                out.add((f, t))
+                out.setdefault((f, t, leg.leg), []).append(edge)
     return out
+
+
+def step_candidates(
+    msg: ProcessMessage,
+    part_by_id: dict[uuid.UUID, ProcessParticipant],
+    index: dict[StepKey, list[Edge]],
+) -> list[Edge]:
+    """Связи, на которые может встать шаг. Пусто у самосообщения (у внутренней
+    операции связи C4 нет) и у шага с непривязанным концом (у участника без объекта
+    связей нет)."""
+    if msg.from_participant_id == msg.to_participant_id:
+        return []
+    frm = part_by_id.get(msg.from_participant_id)
+    to = part_by_id.get(msg.to_participant_id)
+    if frm is None or to is None or frm.node_id is None or to.node_id is None:
+        return []
+    return index.get((frm.node_id, to.node_id, msg.leg), [])
+
+
+def project_edges(db: Session, project_id: uuid.UUID) -> list[Edge]:
+    """Все связи проекта — материал channel_index."""
+    return db.query(Edge).filter(Edge.project_id == project_id).all()
 
 
 def process_list_items(
@@ -280,6 +337,7 @@ def message_out(
     part_by_id: dict[uuid.UUID, ProcessParticipant],
     doc_by_id: dict[uuid.UUID, NodeDoc],
     all_nodes: dict[uuid.UUID, Node],
+    candidates: Sequence[Edge],
 ) -> MessageOut:
     """Сериализация сообщения процесса.
 
@@ -300,6 +358,10 @@ def message_out(
     Пустой словарь законен (в наборе нет ни одной привязки), отсутствующий id — тоже:
     ON DELETE SET NULL уже обнулил бы ссылку, поэтому промах карты означает лишь, что
     вызывающий не грузил схемы, и шаг честно едет непривязанным.
+
+    candidates — подходящие шагу связи (step_candidates). Обязательны по той же
+    причине: по ним шаг без связи узнаёт, выбрать её или достроить схему, а выгрузка —
+    писать ли «%% archmap-edge:». Забытый вызов молча врал бы «связи нет».
     """
     is_self = msg.from_participant_id == msg.to_participant_id
     caption = msg.caption
@@ -310,7 +372,9 @@ def message_out(
     else:
         kind = _message_kind(msg.leg, edge)
         if msg.edge_id is None or edge is None:
-            invalid_reason = "edge_deleted"
+            # Подходящие связи есть — связь не выбрана (их несколько, либо схему
+            # достроили после ввоза); нет ни одной — схеме не хватает связи.
+            invalid_reason = "not_chosen" if candidates else "no_edge"
         elif msg.leg == "return" and not edge_is_synchronous(edge):
             # Канал сменил синхронность уже ПОСЛЕ создания шага: плеча «ответ» у
             # асинхронного канала нет (legs_for_edge), и create_message такое
@@ -348,8 +412,72 @@ def message_out(
             node_path(all_nodes, doc.node_id) if doc and doc.node_id in all_nodes else None
         ),
         edge_synchronous=None if edge is None else edge_is_synchronous(edge),
+        edge_candidates=len(candidates),
+        edge_source_path=_path_or_none(all_nodes, edge.source_id if edge else None),
+        edge_target_path=_path_or_none(all_nodes, edge.target_id if edge else None),
+        edge_label=edge.label if edge is not None else None,
         version=msg.version,
     )
+
+
+def _path_or_none(all_nodes: dict[uuid.UUID, Node], node_id: uuid.UUID | None) -> str | None:
+    """Путь конца связи; None — связи нет или узла уже нет в карте (гонка с удалением)."""
+    return node_path(all_nodes, node_id) if node_id is not None and node_id in all_nodes else None
+
+
+def messages_out(
+    db: Session,
+    proc: BusinessProcess,
+    msgs: Iterable[ProcessMessage],
+    all_nodes: dict[uuid.UUID, Node],
+    edges: list[Edge] | None = None,
+) -> list[MessageOut]:
+    """Шаги процесса для ответа, по order. Связи, схемы логики и подходящие связи
+    собираются один раз на вызов, а не на шаг. edges — все связи проекта, если
+    вызывающий их уже загрузил (снимок версий, архив); иначе один запрос."""
+    if edges is None:
+        edges = project_edges(db, proc.project_id)
+    edge_by_id = {e.id: e for e in edges}
+    part_by_id = {p.id: p for p in proc.participants}
+    index = channel_index(edges, bound_node_ids(proc.participants), all_nodes)
+    ordered = sorted(msgs, key=lambda m: m.order)
+    doc_by_id = docs_for_messages(db, ordered)
+    return [
+        message_out(
+            m,
+            edge_by_id.get(m.edge_id) if m.edge_id else None,
+            part_by_id,
+            doc_by_id,
+            all_nodes,
+            step_candidates(m, part_by_id, index),
+        )
+        for m in ordered
+    ]
+
+
+def step_edge_choices(
+    db: Session, proc: BusinessProcess, msg: ProcessMessage, all_nodes: dict[uuid.UUID, Node]
+) -> list[StepEdgeOut]:
+    """Связи на выбор для шага — ровно те, что учитывает автоподбор (channel_index).
+    Порядок читает человек, поэтому он устойчивый: по путям концов, подписи, технологии."""
+    part_by_id = {p.id: p for p in proc.participants}
+    index = channel_index(
+        project_edges(db, proc.project_id), bound_node_ids(proc.participants), all_nodes
+    )
+    out = [
+        StepEdgeOut(
+            edge_id=e.id,
+            source_path=node_path(all_nodes, e.source_id),
+            target_path=node_path(all_nodes, e.target_id),
+            label=e.label,
+            technology=e.technology,
+            synchronous=edge_is_synchronous(e),
+        )
+        for e in step_candidates(msg, part_by_id, index)
+        if e.source_id in all_nodes and e.target_id in all_nodes
+    ]
+    out.sort(key=lambda c: (c.source_path, c.target_path, c.label or "", c.technology or ""))
+    return out
 
 
 def reattach_dangling(
@@ -368,13 +496,15 @@ def reattach_dangling(
     перестать быть повисшим: иначе пользователь видит сломанные стрелки при живых
     каналах и починить их нечем (edge_id не патчится ни через API, ни в интерфейсе).
 
-    Подхватываем ТОЛЬКО при единственном кандидате. Между парой узлов бывает несколько
-    каналов (REST и Kafka), и выбирать за пользователя нельзя — такой шаг остаётся
-    повисшим и попадает в отчёт числом.
+    Подхватываем ТОЛЬКО при единственном кандидате (channel_index). Между парой узлов
+    бывает несколько каналов (REST и Kafka), и выбирать за пользователя нельзя — такой
+    шаг остаётся повисшим и попадает в отчёт числом; связь ему выбирают правкой шага.
+    Шаг, которому связь уже выбрали, не трогаем: подхват видит только пустые.
     """
     part_by_id = {p.id: p for p in proc.participants}
-    participant_ids = bound_node_ids(proc.participants)
-    edges = db.query(Edge).filter(Edge.project_id == proc.project_id).all()
+    index = channel_index(
+        project_edges(db, proc.project_id), bound_node_ids(proc.participants), all_nodes
+    )
     attached: list[uuid.UUID] = []
     left = 0
     for msg in proc.messages:
@@ -389,15 +519,7 @@ def reattach_dangling(
         if frm is None or to is None or frm.node_id is None or to.node_id is None:
             left += 1  # второй конец всё ещё непривязан — цеплять не к чему
             continue
-        candidates = [
-            edge
-            for edge in edges
-            for leg in legs_for_edge(edge)
-            if leg.leg == msg.leg
-            and resolve_to_participant(leg.from_id, participant_ids, all_nodes) == frm.node_id
-            and resolve_to_participant(leg.to_id, participant_ids, all_nodes) == to.node_id
-        ]
-
+        candidates = step_candidates(msg, part_by_id, index)
         if len(candidates) == 1:
             msg.edge_id = candidates[0].id
             attached.append(msg.id)
@@ -535,27 +657,16 @@ def docs_for_messages(
 
 
 def build_process_detail(
-    db: Session, proc: BusinessProcess, all_nodes: dict[uuid.UUID, Node]
+    db: Session,
+    proc: BusinessProcess,
+    all_nodes: dict[uuid.UUID, Node],
+    edges: list[Edge] | None = None,
 ) -> ProcessDetail:
-    """Полная сборка процесса: участники (по order), сообщения (по order, с плечами
-    и валидностью), фрагменты (по from_order). Связь сообщения подгружается лениво
-    с кэшем (одна и та же связь у многих сообщений не грузится повторно)."""
+    """Полная сборка процесса: участники (по order), сообщения (по order, с плечами,
+    валидностью и подходящими связями), фрагменты (по from_order). edges — все связи
+    проекта, если вызывающий собирает много процессов подряд (см. messages_out)."""
     parts = sorted(proc.participants, key=lambda p: p.order)
-    part_by_id = {p.id: p for p in parts}
-    edge_cache: dict[uuid.UUID, Edge | None] = {}
-
-    def edge_of(eid: uuid.UUID | None) -> Edge | None:
-        if eid is None:
-            return None
-        if eid not in edge_cache:
-            edge_cache[eid] = db.get(Edge, eid)
-        return edge_cache[eid]
-
-    doc_by_id = docs_for_messages(db, proc.messages)
-    messages = [
-        message_out(m, edge_of(m.edge_id), part_by_id, doc_by_id, all_nodes)
-        for m in sorted(proc.messages, key=lambda m: m.order)
-    ]
+    messages = messages_out(db, proc, proc.messages, all_nodes, edges)
     fragments = [fragment_out(f) for f in sorted(proc.fragments, key=lambda f: f.from_order)]
     scope_node = all_nodes.get(proc.scope_node_id) if proc.scope_node_id else None
     return ProcessDetail(
@@ -650,6 +761,42 @@ def validate_message(
     # подпись присылает композитор — он и означает «возьми дефолт».
     caption = payload.caption if payload.caption is not None else default_caption(payload.leg, edge)
     return MessageDraft(edge, frm, to, caption, all_nodes)
+
+def check_step_edge(
+    db: Session,
+    project_id: uuid.UUID,
+    proc: BusinessProcess,
+    msg: ProcessMessage,
+    edge_id: uuid.UUID | None,
+    all_nodes: dict[uuid.UUID, Node],
+) -> None:
+    """Связь, на которую ставят шаг правкой (выбор из нескольких подходящих). Тот же
+    «запертый слой», что у нового шага: связь из ЭТОГО проекта, плечо в сторону шага,
+    концы сходятся на его участников. Проверка — по тому же channel_index, по которому
+    шагу предлагают связи, поэтому принимается ровно то, что было в списке.
+    null — снять связь: законно, этим откатывается выбор."""
+    if edge_id is None:
+        return
+    if msg.from_participant_id == msg.to_participant_id:
+        raise ProcessRuleError(422, "Сообщение самому себе не привязывается к связи")
+    edge = db.get(Edge, edge_id)
+    if edge is None or edge.project_id != project_id:
+        raise ProcessRuleError(404, "Связь не найдена")
+    part_by_id = {p.id: p for p in proc.participants}
+    for pid in (msg.from_participant_id, msg.to_participant_id):
+        part = part_by_id.get(pid)
+        if part is None or part.node_id is None:
+            raise ProcessRuleError(
+                422,
+                "Участник не привязан к объекту схемы, поэтому у него нет связей. "
+                "Сначала привяжите его к объекту",
+            )
+    if msg.leg == "return" and not edge_is_synchronous(edge):
+        raise ProcessRuleError(422, "Связь асинхронная, ответа по ней не бывает")
+    index = channel_index([edge], bound_node_ids(proc.participants), all_nodes)
+    if edge not in step_candidates(msg, part_by_id, index):
+        raise ProcessRuleError(422, "Концы связи не совпадают с участниками шага")
+
 
 def check_step_doc(db: Session, doc_id: uuid.UUID | None, project_id: uuid.UUID) -> None:
     """Схема привязки обязана принадлежать ЭТОМУ проекту.

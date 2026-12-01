@@ -284,3 +284,46 @@ def test_архив_с_площадками_применяется(db):
         for i in db.query(DeploymentInstance).filter(DeploymentInstance.project_id == новый.id)
     } == {("API", "Кластер prod")}
     assert по_имени["Кластер prod"].parent_id == по_имени["Облако"].id
+
+
+def test_круг_архива_несёт_связь_выбранную_шагу(db):
+    """Шаг, которому выбрали одну из двух подходящих связей, после выгрузки и ввоза
+    архива стоит на той же связи (раньше ввоз оставлял его без связи: сам он встаёт
+    только на единственную)."""
+    проект = ensure_project(db)
+    a = Node(id=uuid.uuid4(), name="A", project_id=проект.id)
+    db.add(a)
+    db.flush()
+    a1 = Node(id=uuid.uuid4(), name="A1", project_id=проект.id, parent_id=a.id)
+    a2 = Node(id=uuid.uuid4(), name="A2", project_id=проект.id, parent_id=a.id)
+    m = Node(id=uuid.uuid4(), name="M", project_id=проект.id, shape="broker")
+    db.add_all([a1, a2, m])
+    db.flush()
+    db.add(Edge(id=uuid.uuid4(), project_id=проект.id, source_id=a1.id, target_id=m.id,
+                label="пишет X", is_synchronous=False))
+    y = Edge(id=uuid.uuid4(), project_id=проект.id, source_id=a2.id, target_id=m.id,
+             label="пишет Y", is_synchronous=False)
+    db.add(y)
+    процесс = BusinessProcess(id=uuid.uuid4(), name="Публикация", project_id=проект.id)
+    db.add(процесс)
+    db.flush()
+    pa = ProcessParticipant(id=uuid.uuid4(), process_id=процесс.id, node_id=a.id, name="A", order=0)
+    pm = ProcessParticipant(id=uuid.uuid4(), process_id=процесс.id, node_id=m.id, name="M", order=1)
+    db.add_all([pa, pm])
+    db.flush()
+    db.add(ProcessMessage(id=uuid.uuid4(), process_id=процесс.id, order=0, edge_id=y.id,
+                          leg="forward", from_participant_id=pa.id, to_participant_id=pm.id,
+                          caption="публикует"))
+    typed(db, проект.id)
+    db.commit()
+
+    _, новый, отчёт = _ввоз(db, build_archive(db, проект))
+    db.commit()
+
+    [итог] = отчёт.processes
+    assert (итог.attached, итог.dangling, итог.edge_linked) == (1, 0, 1)
+    [шаг] = db.query(ProcessMessage).join(
+        BusinessProcess, BusinessProcess.id == ProcessMessage.process_id
+    ).filter(BusinessProcess.project_id == новый.id).all()
+    связь = db.get(Edge, шаг.edge_id)
+    assert связь is not None and связь.label == "пишет Y" and связь.project_id == новый.id

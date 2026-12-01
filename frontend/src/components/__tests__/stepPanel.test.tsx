@@ -431,11 +431,11 @@ describe("вход «чинить»: сломанный шаг открыт ср
       ...DETAIL,
       messages: [
         { ...MSG, id: "m1", order: 0, caption: "целый" },
-        { ...MSG, id: "m2", order: 1, caption: "повис", edge_id: null, valid: false, invalid_reason: "edge_deleted" },
+        { ...MSG, id: "m2", order: 1, caption: "повис", edge_id: null, valid: false, invalid_reason: "not_chosen", edge_candidates: 2 },
       ],
     } as unknown as ProcessDetail);
     render(<ProcessCanvas id="p1" isArchitect editing fixOnOpen onToggleEditing={vi.fn()} onChanged={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("selected").textContent).toBe("m2"));
-    expect(screen.getByText("связь удалена")).toBeInTheDocument();
+    expect(screen.getByText("связь не выбрана")).toBeInTheDocument();
   });
 });

@@ -52,6 +52,11 @@ class ImportStepPreview(BaseModel):
     status: ImportStepStatus
     doc_address: str | None
     doc_status: ImportDocStatus | None
+    # Связь, выбранная шагу из нескольких подходящих («%% archmap-edge: …» перед
+    # шагом): адрес и разрешился ли он среди подходящих шагу связей. Не разрешился —
+    # шаг встаёт по автоподбору, как без строки. Дефолты берегут старых клиентов.
+    edge_address: str | None = None
+    edge_status: ImportDocStatus | None = None
 
 
 class ProcessImportPreview(BaseModel):
@@ -98,6 +103,10 @@ class ProcessImportResult(BaseModel):
     # в алерт полноты AL34. Дефолты 0 берегут старых клиентов.
     doc_linked: int = 0
     doc_unresolved: int = 0
+    # Выбранные связи («%% archmap-edge:»): сколько встало на выбранную и сколько
+    # строк не нашло своей связи среди подходящих шагу.
+    edge_linked: int = 0
+    edge_unresolved: int = 0
 
 
 class ProcessReplaceResult(ProcessImportResult):

@@ -131,13 +131,14 @@ describe("ProcessCanvas: перевод участников в узлы на г
 // ── Восстановление связей по процессу ───────────────────────────────────────────────
 // Кейс с живых данных: пользователь импортировал процесс, увидел повисший ответ,
 // сделал канал синхронным (у асинхронного нет плеча «ответ») — и шаг остался
-// сломанным, потому что процесс о правке схемы не узнаёт.
+// сломанным, потому что процесс о правке схемы не узнаёт. Подходящая связь теперь
+// одна: её и подхватит кнопка.
 const withDangling = {
   ...DETAIL,
   messages: [
     { id: "m1", order: 0, edge_id: null, leg: "return", kind: "return", caption: "ответ",
       technology: null, from_participant_id: "pb", to_participant_id: "pa",
-      valid: false, invalid_reason: "edge_deleted" },
+      valid: false, invalid_reason: "not_chosen", edge_candidates: 1 },
     // Самосообщение: связи C4 у него и не было, поэтому бэк помечает его valid=true —
     // в счётчик оно не попадает по контракту, а не по отдельной проверке.
     { id: "m2", order: 1, edge_id: null, leg: "forward", kind: "self", caption: "проверка",
@@ -170,6 +171,25 @@ describe("ProcessCanvas: подхват каналов", () => {
 
     expect((await screen.findByRole("button", { name: /Восстановить связи/ })).textContent)
       .toContain("(1)");
+  });
+
+  it("шаг без подходящей связи и шаг с выбором из нескольких кнопку НЕ зажигают", async () => {
+    // Первому чинить нечем (связи в схеме нет), второму связь выбирают в панели
+    // шага: подхват ставит только на единственную подходящую.
+    vi.mocked(processesApi.get).mockResolvedValue({
+      ...DETAIL,
+      messages: [
+        { id: "m4", order: 0, edge_id: null, leg: "forward", kind: "forward", caption: "раз",
+          technology: null, from_participant_id: "pa", to_participant_id: "pb",
+          valid: false, invalid_reason: "no_edge", edge_candidates: 0 },
+        { id: "m5", order: 1, edge_id: null, leg: "forward", kind: "forward", caption: "два",
+          technology: null, from_participant_id: "pa", to_participant_id: "pb",
+          valid: false, invalid_reason: "not_chosen", edge_candidates: 2 },
+      ],
+    } as unknown as ProcessDetail);
+    await renderCanvas();
+
+    expect(reattachBtn()).toBeNull();
   });
 
   it("шаг с пропавшим плечом кнопку НЕ зажигает", async () => {

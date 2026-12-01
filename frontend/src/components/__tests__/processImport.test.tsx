@@ -95,7 +95,7 @@ const NO_CANDIDATES: ProcessImportPreview = {
 const RESULT: ProcessImportResult = {
   process_id: "p9", participants: 2, unbound: 1, messages: 2,
   attached: 1, dangling: 1, self_messages: 0, fragments: 1, unsupported: [],
-  doc_linked: 0, doc_unresolved: 0,
+  doc_linked: 0, doc_unresolved: 0, edge_linked: 0, edge_unresolved: 0,
 };
 
 const SEQ = "sequenceDiagram\n    P1->>P2: шаг";

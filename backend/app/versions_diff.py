@@ -1179,7 +1179,14 @@ def _placements(pair: _Pair) -> list[_Entry]:
 _STEP_COLUMNS = ["№", "Кто → кому", "Подпись"]
 _STEP_NOUN = ("шаг", "шага", "шагов")
 _KIND_NOTE = {"return": "ответ", "async": "событие", "self": "внутренний шаг"}
-_BROKEN_NOTE = {"edge_deleted": "связь удалена", "leg_gone": "связи для шага нет"}
+# Те же слова, что пометка шага на диаграмме. edge_deleted — снимки до 2026-12: откуда
+# взялась пустая связь, по ним не узнать, поэтому нейтральное «связи нет».
+_BROKEN_NOTE = {
+    "not_chosen": "связь не выбрана",
+    "no_edge": "связи нет",
+    "edge_deleted": "связи нет",
+    "leg_gone": "связь без ответа",
+}
 
 
 def _step_cells(proc: ProcessVersion) -> Callable[[MessageOut], list[str]]:

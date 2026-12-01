@@ -2631,6 +2631,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/processes/{process_id}/messages/{message_id}/edges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Message Edges
+         * @description Связи схемы, на которые можно поставить шаг. Правило то же, что у автоподбора
+         *     (processes.channel_index). Нужна, когда подходящих несколько: сам шаг встаёт
+         *     только на единственную, из нескольких выбирают правкой шага (edge_id).
+         *
+         *     Читателю ручка открыта, как и каталог схем шага: это знание, а не действие.
+         */
+        get: operations["message_edges_api_v1_processes__process_id__messages__message_id__edges_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/processes/{process_id}/messages/{message_id}": {
         parameters: {
             query?: never;
@@ -6109,6 +6133,10 @@ export interface components {
             doc_address: string | null;
             /** Doc Status */
             doc_status: ("linked" | "unresolved") | null;
+            /** Edge Address */
+            edge_address?: string | null;
+            /** Edge Status */
+            edge_status?: ("linked" | "unresolved") | null;
         };
         /**
          * IntermediateEdgeAlert
@@ -6502,7 +6530,18 @@ export interface components {
             /** Valid */
             valid: boolean;
             /** Invalid Reason */
-            invalid_reason?: ("edge_deleted" | "leg_gone") | null;
+            invalid_reason?: ("not_chosen" | "no_edge" | "leg_gone" | "edge_deleted") | null;
+            /**
+             * Edge Candidates
+             * @default 0
+             */
+            edge_candidates: number;
+            /** Edge Source Path */
+            edge_source_path?: string | null;
+            /** Edge Target Path */
+            edge_target_path?: string | null;
+            /** Edge Label */
+            edge_label?: string | null;
             /** Doc Id */
             doc_id?: string | null;
             /** Doc Node Id */
@@ -6527,6 +6566,8 @@ export interface components {
             order?: number | null;
             /** Doc Id */
             doc_id?: string | null;
+            /** Edge Id */
+            edge_id?: string | null;
             /** Base Version */
             base_version?: number | null;
         };
@@ -7417,6 +7458,16 @@ export interface components {
              * @default 0
              */
             doc_unresolved: number;
+            /**
+             * Edge Linked
+             * @default 0
+             */
+            edge_linked: number;
+            /**
+             * Edge Unresolved
+             * @default 0
+             */
+            edge_unresolved: number;
         };
         /** ProcessListItem */
         ProcessListItem: {
@@ -7478,6 +7529,16 @@ export interface components {
              * @default 0
              */
             doc_unresolved: number;
+            /**
+             * Edge Linked
+             * @default 0
+             */
+            edge_linked: number;
+            /**
+             * Edge Unresolved
+             * @default 0
+             */
+            edge_unresolved: number;
             /** Version Number */
             version_number: number | null;
             /** Version Created */
@@ -7964,6 +8025,27 @@ export interface components {
             parent_id?: string | null;
             /** Base Version */
             base_version?: number | null;
+        };
+        /**
+         * StepEdgeOut
+         * @description Связь схемы, подходящая шагу: на неё шаг можно поставить (PATCH edge_id).
+         */
+        StepEdgeOut: {
+            /**
+             * Edge Id
+             * Format: uuid
+             */
+            edge_id: string;
+            /** Source Path */
+            source_path: string;
+            /** Target Path */
+            target_path: string;
+            /** Label */
+            label: string | null;
+            /** Technology */
+            technology: string | null;
+            /** Synchronous */
+            synchronous: boolean;
         };
         /**
          * SyncApplyIn
@@ -13984,6 +14066,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessageDocCatalog"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    message_edges_api_v1_processes__process_id__messages__message_id__edges_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Project-Id"?: string | null;
+            };
+            path: {
+                process_id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepEdgeOut"][];
                 };
             };
             /** @description Validation Error */

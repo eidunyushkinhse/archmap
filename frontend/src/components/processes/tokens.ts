@@ -23,7 +23,7 @@ export const STATUS_LEG: Record<NodeStatus, string> = {
 };
 
 // Повисшее сообщение (valid=false) переезжает на янтарь валидатора: красный занят под
-// deprecated. Глиф «разорванная цепь» + чип «связь удалена». ln — янтарная линия (amber-600).
+// deprecated. Глиф «разорванная цепь» + чип с причиной. ln — янтарная линия (amber-600).
 export const BROKEN = { ln: "#d97706", soft: BPT.amberBg, border: BPT.amberLine, ink: BPT.amber } as const;
 
 // Полупрозрачный тинт hex-цвета (мягкая заливка шапки/активации статусной дорожки —

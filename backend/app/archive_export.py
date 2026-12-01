@@ -324,7 +324,7 @@ def build_archive_ordered(db: Session, project: Project) -> tuple[bytes, list[uu
     proc_entries = []
     for i, proc in enumerate(procs, 1):
         fname = f"processes/{_fname(i, proc.name, '.mmd')}"
-        detail = build_process_detail(db, proc, all_nodes)
+        detail = build_process_detail(db, proc, all_nodes, edges)
         participant_addresses = {
             p.id: path_of(p.node_id)
             for p in detail.participants

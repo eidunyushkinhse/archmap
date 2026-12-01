@@ -560,3 +560,84 @@ def test_адрес_нечувствителен_к_регистру_и_проб
     db.commit()
 
     assert result.doc_linked == 1
+
+
+# ── «%% archmap-edge:» — связь, выбранная шагу из нескольких подходящих ─────────
+def _две_связи_пары(db):
+    """Компонент A1 контейнера A пишет в брокер M двумя связями: рабочий канал и поток
+    ошибок (вторая половина сценария репорта 2026-12-01)."""
+    a = _узел(db, "A")
+    a1 = _узел(db, "A1", parent=a)
+    m = _узел(db, "M")
+    рабочий = _связь(db, a1, m, sync=False)
+    рабочий.label = "рабочий канал"
+    ошибки = _связь(db, a1, m, sync=False)
+    ошибки.label = "поток ошибок"
+    db.commit()
+    return a1, m, рабочий, ошибки
+
+
+def _текст(строка_связи: str | None) -> str:
+    директива = f" %% archmap-edge: {строка_связи}\n" if строка_связи else ""
+    return f"sequenceDiagram\n participant A1\n participant M\n{директива} A1-)M: публикует\n"
+
+
+def test_строка_связи_разбирается_и_привязана_к_следующему_шагу():
+    out = parse_sequence(
+        "sequenceDiagram\n %% archmap-edge: A / A1 → M · поток ошибок\n A1-)M: раз\n A1-)M: два\n"
+    )
+    assert [m.edge_address for m in out.messages] == ["A / A1 → M · поток ошибок", None]
+
+
+def test_потерянная_строка_связи_уходит_в_отчёт():
+    out = parse_sequence(
+        "sequenceDiagram\n %% archmap-edge: первая\n %% archmap-edge: вторая\n A->>B: шаг\n"
+        " %% archmap-edge: хвост\n"
+    )
+    assert out.unsupported == ["%% archmap-edge: первая", "%% archmap-edge: хвост"]
+    assert out.messages[0].edge_address == "вторая"
+
+
+def test_параллельные_связи_пары_различает_подпись(db):
+    """Без строки шаг между двумя связями повисает; строка с подписью (кратчайшая
+    запись: без технологии) ставит его на нужную, регистр и пробелы не важны."""
+    a1, m, _рабочий, ошибки = _две_связи_пары(db)
+    mapping = {"A1": a1.id, "M": m.id}
+
+    без = build_preview(db, ensure_project(db).id, _текст(None), None, mapping)
+    assert [(s.status, s.edge_status) for s in без.steps] == [("ambiguous", None)]
+    с = build_preview(db, ensure_project(db).id, _текст("a / a1  →  m · Поток ошибок"), None, mapping)
+    assert [(s.status, s.edge_status) for s in с.steps] == [("attached", "linked")]
+
+    _, итог = apply_import(db, ensure_project(db).id, _текст("A / A1 → M · поток ошибок"), "П", mapping)
+    db.commit()
+    assert (итог.attached, итог.edge_linked, итог.edge_unresolved) == (1, 1, 0)
+    assert db.query(ProcessMessage).one().edge_id == ошибки.id
+
+
+def test_неразрешённая_строка_связи_оставляет_автоподбор(db):
+    """Строка не нашла связи среди подходящих шагу (переименовали, ошиблись, концы не
+    сходятся на участников) — шаг идёт по автоподбору, а превью называет строку."""
+    a1, m, _рабочий, _ошибки = _две_связи_пары(db)
+    mapping = {"A1": a1.id, "M": m.id}
+
+    out = build_preview(db, ensure_project(db).id, _текст("A / A1 → M"), None, mapping)
+
+    # «A / A1 → M» подходит обеим связям — неоднозначно, как и без строки.
+    assert [(s.status, s.edge_status, s.edge_address) for s in out.steps] == [
+        ("ambiguous", "unresolved", "A / A1 → M")
+    ]
+
+
+def test_ввоз_переписывает_концы_связи_в_координаты_проекта():
+    """Архив, ввезённый в проект с другими адресами узлов (догрузка, слияние): концы
+    в строке связи переписываются, подпись и технология — как есть; неузнанные концы
+    строку не трогают."""
+    from app.unified_apply import _rewrite_process_text
+
+    узлы = {"старый / a1": "Новый / A1", "m": "Новый / M"}
+    текст = " %% archmap-edge: Старый / A1 → M · Поток ошибок · Kafka\n %% archmap-edge: X → Y\n"
+
+    assert _rewrite_process_text(текст, {}, узлы) == (
+        " %% archmap-edge: Новый / A1 → Новый / M · Поток ошибок · Kafka\n %% archmap-edge: X → Y\n"
+    )

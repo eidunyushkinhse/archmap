@@ -4,7 +4,7 @@
 // «Восстановить связи» умеет вернуть ему канал) либо канал стал асинхронным и
 // потерял плечо «ответ» (связь на месте, подхватывать нечего). Один текст на оба
 // случая врал бы в половине из них.
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import SequenceDiagram from "../processes/SequenceDiagram";
 import { toSeqMessages } from "../processes/sequence/fromDetail";
@@ -22,28 +22,38 @@ const diagram = (m: SeqMessage) =>
   render(<SequenceDiagram participants={[P("a"), P("b")]} messages={[m]} ghost />);
 
 describe("чип сломанного шага", () => {
-  it("удалённая связь названа удалённой", () => {
-    diagram(M({ valid: false, invalidReason: "edge_deleted" }));
+  it("связь не выбрана из нескольких подходящих — так и сказано, а не «удалена»", () => {
+    diagram(M({ kind: "async", valid: false, invalidReason: "not_chosen" }));
 
-    expect(screen.getByText("связь удалена")).toBeTruthy();
+    expect(screen.getByText("связь не выбрана")).toBeTruthy();
   });
 
-  it("пропавшее плечо названо своим именем, а не «связь удалена»", () => {
+  it("подходящей связи нет — «связи нет», и так же у пустой связи из старых версий", () => {
+    diagram(M({ kind: "async", valid: false, invalidReason: "no_edge" }));
+    expect(screen.getByText("связи нет")).toBeTruthy();
+    cleanup();
+
+    diagram(M({ kind: "async", valid: false, invalidReason: "edge_deleted" }));
+    expect(screen.getByText("связи нет")).toBeTruthy();
+  });
+
+  it("пропавшее плечо названо своим именем", () => {
     diagram(M({ valid: false, invalidReason: "leg_gone" }));
 
     expect(screen.getByText("связь без ответа")).toBeTruthy();
-    expect(screen.queryByText("связь удалена")).toBeNull();
+    expect(screen.queryByText("связи нет")).toBeNull();
   });
 
   it("у целого шага чипа нет", () => {
     diagram(M({}));
 
-    expect(screen.queryByText("связь удалена")).toBeNull();
+    expect(screen.queryByText("связи нет")).toBeNull();
+    expect(screen.queryByText("связь не выбрана")).toBeNull();
     expect(screen.queryByText("связь без ответа")).toBeNull();
   });
 
   it("причина доезжает из контракта в презентационную модель", () => {
-    // Иначе диаграмма получала бы undefined и молча показывала «связь удалена».
+    // Иначе диаграмма получала бы undefined и молча показывала «связи нет».
     const out = toSeqMessages([
       { id: "m1", order: 0, edge_id: "e1", leg: "return", kind: "return", caption: "ответ",
         technology: null, from_participant_id: "pb", to_participant_id: "pa",
