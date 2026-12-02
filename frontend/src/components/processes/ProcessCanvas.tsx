@@ -143,13 +143,16 @@ export default function ProcessCanvas({
     return c;
   }, [detail]);
   const hasStatus = counts.planned + counts.deprecated > 0;
-  // Сколько шагов кнопка «Восстановить связи» реально может починить: она ищет канал
-  // ПОВИСШЕМУ шагу, поэтому считаем только их. Шаг, потерявший плечо (канал стал
-  // асинхронным), тоже показан сломанным, но связь у него на месте — подхватывать
-  // нечего, и попади он в счётчик, кнопка обещала бы починку, которой не умеет.
-  // Самосообщения не попадают сами: у внутренней операции связи C4 не было.
+  // Сколько шагов кнопка «Восстановить связи» реально может починить: она ставит шаг
+  // без связи на ЕДИНСТВЕННУЮ подходящую, поэтому считаем только такие. Шагу с
+  // несколькими подходящими связь выбирают в панели шага, шагу без подходящих чинить
+  // нечем, а шаг, потерявший плечо (канал стал асинхронным), связь не терял: попади
+  // они в счётчик, кнопка обещала бы починку, которой не умеет. Самосообщения не
+  // попадают сами: у внутренней операции связи C4 не было.
   const danglingCount = useMemo(
-    () => (detail ? detail.messages.filter((m) => m.invalid_reason === "edge_deleted").length : 0),
+    () => (detail
+      ? detail.messages.filter((m) => m.invalid_reason === "not_chosen" && m.edge_candidates === 1).length
+      : 0),
     [detail],
   );
   const delPart = overlay("delPart")?.part ?? null;
@@ -273,7 +276,10 @@ export default function ProcessCanvas({
     el.scrollIntoView?.({ block: "center", inline: "center" });
   });
 
-  const { handleMessageAdded, createSelfMessage, saveCaption, linkDoc, setChannelSync, removeMessage, reorderMessages } =
+  const {
+    handleMessageAdded, createSelfMessage, saveCaption, linkDoc, linkEdge, setChannelSync, removeMessage,
+    reorderMessages,
+  } =
     messageEdits(editCtx);
   const { createFragment, resizeFragment, patchBranches, moveBranch, saveBranch, removeFragment } =
     fragmentEdits(editCtx);
@@ -668,6 +674,7 @@ export default function ProcessCanvas({
           onSaveCaption={(caption) => void saveCaption(selectedMsg.id, caption)}
           onSetChannelSync={(edgeId, next) => void setChannelSync(edgeId, next)}
           onLinkDoc={(docId) => void linkDoc(selectedMsg.id, docId)}
+          onLinkEdge={(edgeId) => void linkEdge(selectedMsg.id, edgeId)}
           onOpenDoc={(doc) => openOverlay({ kind: "doc", ...doc })}
           onOpenNode={onOpenNode}
           catalogRev={docCatalogRev}

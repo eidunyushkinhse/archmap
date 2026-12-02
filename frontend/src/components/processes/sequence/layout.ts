@@ -1,7 +1,9 @@
 // Презентационная модель sequence-диаграммы и деривация полос активации.
 // Раскладка детерминирована из данных и НЕ персистится (ТЗ §4.2): координаты считаем
 // в SequenceDiagram, активации выводим здесь простым стеком.
-import type { FragmentKind, MessageKind, NodeShape, NodeStatus } from "../../../types";
+import type {
+  FragmentKind, MessageInvalidReason, MessageKind, NodeShape, NodeStatus,
+} from "../../../types";
 
 // Участник = линия жизни. id — id УЧАСТНИКА процесса (он же ключ дорожки для
 // сообщений), а НЕ узла: участник может быть непривязанным, и тогда узла у него нет
@@ -22,8 +24,9 @@ export interface SeqParticipant {
 // Сообщение = горизонтальная стрелка. r — индекс строки (время, 0..R-1), n — номер
 // в подписи. from/to — id участников (node_id).
 // valid=false → шаг не опирается на существующее плечо канала; ЧЕМ именно сломан,
-// говорит invalidReason: связь удалили из схемы либо канал стал асинхронным и
-// потерял плечо «ответ». Разница видна пользователю — чинится это по-разному.
+// говорит invalidReason: связь не выбрана из нескольких подходящих, подходящей связи
+// нет либо канал стал асинхронным и потерял плечо «ответ». Разница видна
+// пользователю — чинится это по-разному.
 export interface SeqMessage {
   id: string;
   r: number;
@@ -34,7 +37,7 @@ export interface SeqMessage {
   label: string;
   tech: string | null;
   valid: boolean;
-  invalidReason: "edge_deleted" | "leg_gone" | null;
+  invalidReason: MessageInvalidReason | null;
   /** привязанная к шагу схема логики — её имя; нет поля или null — схемы нет */
   doc?: string | null;
 }

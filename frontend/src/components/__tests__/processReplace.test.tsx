@@ -52,7 +52,7 @@ const DETAIL = {
 const RESULT: ProcessReplaceResult = {
   process_id: "p1", participants: 2, unbound: 0, messages: 3, attached: 3, dangling: 0,
   self_messages: 0, fragments: 0, unsupported: [], doc_linked: 1, doc_unresolved: 0,
-  version_number: 7, version_created: true,
+  edge_linked: 0, edge_unresolved: 0, version_number: 7, version_created: true,
 };
 const ITEM = (id: string, name: string) =>
   ({ id, name, scope_node_id: null, scope_name: null, message_count: 3, statuses: [] }) as ProcessListItem;

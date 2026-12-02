@@ -560,7 +560,7 @@ def test_пустое_имя_процесса_отклоняется_схемо�
 def test_ответ_на_ставшем_асинхронным_канале_перестаёт_быть_корректным(db):
     """Находка приёмки 2026-08-10. Смена синхронности убирает у канала плечо «ответ»
     (legs_for_edge), create_message такое отклоняет — а уже созданный шаг переживал
-    смену и продолжал считаться корректным. Причина отдельная от «связь удалена»:
+    смену и продолжал считаться корректным. Причина отдельная от «связи нет»:
     связь на месте, и «Восстановить связи» тут бессильна."""
     a, b = _node(db, "A"), _node(db, "B")
     edge = _edge(db, a, b)  # sync по умолчанию
@@ -582,7 +582,7 @@ def test_ответ_на_ставшем_асинхронным_канале_пе
     сломан = get_process(proc.id, db=db, project=ensure_project(db)).messages[0]
     assert сломан.valid is False
     assert сломан.invalid_reason == "leg_gone"
-    assert сломан.edge_id is not None  # связь на месте — это не «связь удалена»
+    assert сломан.edge_id is not None  # связь на месте — это не «связи нет»
 
 
 def test_удалённая_связь_даёт_другую_причину(db):
@@ -603,8 +603,10 @@ def test_удалённая_связь_даёт_другую_причину(db):
     db.delete(edge)
     db.commit()
 
+    # Подходящих связей после удаления не осталось — «связи нет» (причина считается по
+    # схеме сейчас: удалили связь или её не было, после SET NULL уже не узнать).
     сломан = get_process(proc.id, db=db, project=ensure_project(db)).messages[0]
-    assert (сломан.valid, сломан.invalid_reason) == (False, "edge_deleted")
+    assert (сломан.valid, сломан.invalid_reason) == (False, "no_edge")
 
 
 # ── 4. /channels: 2 плеча для sync, 1 для async, пусто без рёбер ───────────────
@@ -1584,3 +1586,154 @@ def test_удаление_узла_области_не_сносит_процес
     assert all(p.node_id is None for p in участники)
     шаги = db.query(ProcessMessage).filter(ProcessMessage.process_id == proc_id).all()
     assert [m.caption for m in шаги] == ["шаг"]
+
+
+# ── Выбор связи шагу из нескольких подходящих (репорт агента 2026-12-01) ───────
+_ПУБЛИКАЦИЯ = "sequenceDiagram\n participant A\n participant M\n A-)M: публикует\n"
+
+
+def _контейнер_и_шина(db):
+    """Сценарий репорта: контейнер A с компонентами A1 и A2, брокер M, связи A1 → M
+    («пишет X») и A2 → M («пишет Y»), процесс «A публикует в M» введён текстом."""
+    from app.process_import import apply_import
+
+    a = _node(db, "A")
+    db.flush()
+    a1, a2 = _node(db, "A1", parent=a), _node(db, "A2", parent=a)
+    m = _node(db, "M", shape="broker")
+    db.flush()
+    x = _edge(db, a1, m, technology="Kafka", is_sync=False, label="пишет X")
+    y = _edge(db, a2, m, technology="Kafka", is_sync=False, label="пишет Y")
+    db.commit()
+    proc, итог = apply_import(
+        db, ensure_project(db).id, _ПУБЛИКАЦИЯ, "Публикация", {"A": a.id, "M": m.id}
+    )
+    db.commit()
+    assert (итог.attached, итог.dangling) == (0, 1)
+    msg = db.query(ProcessMessage).filter(ProcessMessage.process_id == proc.id).one()
+    return proc, msg, x, y
+
+
+def _шаг(db, proc):
+    return get_process(proc.id, db=db, project=ensure_project(db)).messages[0]
+
+
+def _выбрать(db, proc, msg, edge_id, base_version=None):
+    return update_message(
+        proc.id, msg.id, MessageUpdate(edge_id=edge_id, base_version=base_version),
+        db=db, project=ensure_project(db), user=ensure_architect(db),
+    )
+
+
+def test_шаг_при_двух_подходящих_связях_ждёт_выбора(db):
+    """Сам шаг на одну из двух связей не встаёт (выбирать за человека нельзя), но и
+    «связь удалена» про него неправда: связь не выбрана, и список на выбор есть."""
+    from app.routers.processes import message_edges
+
+    proc, msg, x, y = _контейнер_и_шина(db)
+
+    шаг = _шаг(db, proc)
+    assert (шаг.valid, шаг.invalid_reason, шаг.edge_candidates) == (False, "not_chosen", 2)
+    связи = message_edges(proc.id, msg.id, db=db, project=ensure_project(db))
+    assert [(c.edge_id, c.source_path, c.target_path, c.label, c.technology, c.synchronous)
+            for c in связи] == [
+        (x.id, "A / A1", "M", "пишет X", "Kafka", False),
+        (y.id, "A / A2", "M", "пишет Y", "Kafka", False),
+    ]
+
+
+def test_выбранная_связь_ставит_шаг_и_её_не_перебивает_подхват(db):
+    proc, msg, _x, y = _контейнер_и_шина(db)
+
+    шаг = _выбрать(db, proc, msg, y.id, base_version=1)
+
+    assert (шаг.valid, шаг.invalid_reason, шаг.edge_id, шаг.version) == (True, None, y.id, 2)
+    assert (шаг.edge_source_path, шаг.edge_target_path, шаг.edge_label) == ("A / A2", "M", "пишет Y")
+    assert (шаг.kind, шаг.technology, шаг.edge_candidates) == ("async", "Kafka", 2)
+    # «Восстановить связи» видит только пустые связи — ручной выбор она не трогает.
+    reattach_process(proc.id, db=db, project=ensure_project(db), user=ensure_architect(db))
+    assert _шаг(db, proc).edge_id == y.id
+
+
+def test_выбор_связи_переживает_перезапись_процесса_текстом(db):
+    """Перезапись пишет шаги заново из текста; выбор едет строкой «%% archmap-edge:»
+    перед шагом, и шаг встаёт на ту же связь, а не повисает снова."""
+    from app.process_import import replace_import
+    from app.routers.processes import export_process
+
+    proc, msg, _x, y = _контейнер_и_шина(db)
+    _выбрать(db, proc, msg, y.id)
+
+    текст = export_process(proc.id, db=db, project=ensure_project(db)).content
+    assert "    %% archmap-edge: A / A2 → M · пишет Y · Kafka\n    P1-)P2: публикует" in текст
+    узлы = {"P1": db.get(ProcessParticipant, msg.from_participant_id).node_id,
+            "P2": db.get(ProcessParticipant, msg.to_participant_id).node_id}
+    итог = replace_import(db, ensure_project(db), ensure_architect(db), proc, текст, None, узлы)
+    db.commit()
+
+    assert (итог.attached, итог.dangling, итог.edge_linked, итог.edge_unresolved) == (1, 0, 1, 0)
+    assert _шаг(db, proc).edge_id == y.id
+
+
+def test_выгрузка_не_пишет_строку_связи_без_выбора(db):
+    """Шагу с единственной подходящей связью строка не нужна: вывод прежний байт в
+    байт, и архивы старых процессов не меняются."""
+    from app.routers.processes import export_process
+
+    proc, _msg, x, y = _контейнер_и_шина(db)
+    assert "archmap-edge" not in export_process(proc.id, db=db, project=ensure_project(db)).content
+    db.delete(db.get(Edge, y.id))
+    db.commit()
+    reattach_process(proc.id, db=db, project=ensure_project(db), user=ensure_architect(db))
+    db.commit()
+
+    assert (_шаг(db, proc).edge_id, _шаг(db, proc).edge_candidates) == (x.id, 1)
+    assert "archmap-edge" not in export_process(proc.id, db=db, project=ensure_project(db)).content
+
+
+def test_выбор_связи_проверяется(db):
+    proc, msg, x, _y = _контейнер_и_шина(db)
+    чужая_пара = _edge(db, db.get(Node, x.target_id), db.get(Node, x.source_id), is_sync=False)
+    чужой_проект = Project(id=uuid.uuid4(), name="Чужой")
+    db.add(чужой_проект)
+    db.flush()
+    n1 = Node(id=uuid.uuid4(), name="N1", project_id=чужой_проект.id)
+    n2 = Node(id=uuid.uuid4(), name="N2", project_id=чужой_проект.id)
+    db.add_all([n1, n2])
+    db.flush()
+    чужая = Edge(id=uuid.uuid4(), source_id=n1.id, target_id=n2.id, project_id=чужой_проект.id)
+    db.add(чужая)
+    db.commit()
+
+    with pytest.raises(HTTPException) as e:
+        _выбрать(db, proc, msg, чужая_пара.id)  # M → A1: не в сторону шага
+    assert e.value.status_code == 422
+    with pytest.raises(HTTPException) as e:
+        _выбрать(db, proc, msg, чужая.id)
+    assert e.value.status_code == 404
+    with pytest.raises(HTTPException) as e:
+        _выбрать(db, proc, msg, x.id, base_version=7)
+    assert e.value.status_code == 409
+    # null снимает выбор — им откатывается правка; шаг снова ждёт выбора.
+    _выбрать(db, proc, msg, x.id)
+    шаг = _выбрать(db, proc, msg, None)
+    assert (шаг.edge_id, шаг.invalid_reason) == (None, "not_chosen")
+
+
+def test_самосообщению_связь_не_выбирается(db):
+    a = _node(db, "A")
+    b = _node(db, "B")
+    edge = _edge(db, a, b)
+    proc = _process(db)
+    db.commit()
+    parts = _participants(db, proc, [a, b])
+    сам = create_message(
+        proc.id,
+        MessageCreate(leg="forward", from_participant_id=parts[a.id],
+                      to_participant_id=parts[a.id], order=0),
+        db=db, project=ensure_project(db), user=ensure_architect(db),
+    )
+    with pytest.raises(HTTPException) as e:
+        update_message(proc.id, сам.id, MessageUpdate(edge_id=edge.id),
+                       db=db, project=ensure_project(db), user=ensure_architect(db))
+    assert e.value.status_code == 422

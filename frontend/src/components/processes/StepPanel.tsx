@@ -24,7 +24,9 @@ import type { DocChoice, ProcessMessage, ProcessParticipant } from "../../types"
 import { ChevronDownIcon } from "../../ui/icons";
 import GrowField from "../../ui/GrowField";
 import { noAutofill } from "../../ui/noAutofill";
+import { STEP_BROKEN_LABEL } from "../nodeTerms";
 import { IcoClose } from "./icons";
+import { StepEdgePicker, StepEdgeValue } from "./StepEdge";
 import { stepDoc, type StepDoc } from "./stepDoc";
 import "../../ui/ds.css";
 import "./processes.css";
@@ -44,6 +46,8 @@ interface Props {
   onSaveCaption: (caption: string) => void;
   onSetChannelSync: (edgeId: string, next: boolean) => void;
   onLinkDoc: (docId: string | null) => void;
+  // Связь под шагом — выбор из нескольких подходящих (StepEdge).
+  onLinkEdge: (edgeId: string) => void;
   // Провал в привязанную схему (У7): окно рисует холст — у него стек Escape.
   onOpenDoc: (doc: StepDoc) => void;
   // Переход на страницу объекта участника (id узла).
@@ -57,12 +61,19 @@ interface Props {
 // Тип шага словами. Сломанный шаг называет поломку (янтарь, как чип на диаграмме).
 function stepType(msg: ProcessMessage): { text: string; broken: boolean } {
   if (!msg.valid) {
-    return { text: msg.invalid_reason === "leg_gone" ? "связь без ответа" : "связь удалена", broken: true };
+    return { text: STEP_BROKEN_LABEL[msg.invalid_reason ?? "no_edge"], broken: true };
   }
   if (msg.kind === "self") return { text: "Внутри участника", broken: false };
   if (msg.kind === "return") return { text: "Синхронный, ответ", broken: false };
   if (msg.kind === "async") return { text: "Асинхронный", broken: false };
   return { text: "Синхронный", broken: false };
+}
+
+// Нужна ли строка «Связь». При чтении — когда связь выбрана из нескольких: какая именно,
+// иначе не видно. В правке ещё и у шага без связи, если выбрать есть из чего.
+function edgeRowShown(msg: ProcessMessage, editing: boolean): boolean {
+  if (msg.edge_id) return msg.edge_candidates > 1;
+  return editing && msg.edge_candidates > 0;
 }
 
 function Prop({ term, title, children }: { term: string; title?: string; children: ReactNode }) {
@@ -76,13 +87,14 @@ function Prop({ term, title, children }: { term: string; title?: string; childre
 
 export default function StepPanel({
   processId, msg, n, participants, editing, returnLegs, onSaveCaption, onSetChannelSync,
-  onLinkDoc, onOpenDoc, onOpenNode, catalogRev, onRemove, onClose,
+  onLinkDoc, onLinkEdge, onOpenDoc, onOpenNode, catalogRev, onRemove, onClose,
 }: Props) {
   // Каталог схем нужен только правке (выбор привязки): грузится при открытии панели
   // в правке и после правок схем в окне (catalogRev).
   const [docs, setDocs] = useState<DocChoice[] | null>(null);
   const [ownerId, setOwnerId] = useState<string | null>(null);
-  const [picking, setPicking] = useState(false);
+  // Открытый выбор под строками: схема логики или связь (один за раз).
+  const [picking, setPicking] = useState<"doc" | "edge" | null>(null);
   const [query, setQuery] = useState("");
   const [typeOpen, setTypeOpen] = useState(false);
   // Подтверждение ухода в асинхрон помнит шаг, для которого спрошено: сменился шаг —
@@ -163,7 +175,7 @@ export default function StepPanel({
   function onKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
     if (typeOpen) { setTypeOpen(false); e.stopPropagation(); return; }
-    if (picking) { setPicking(false); e.stopPropagation(); return; }
+    if (picking) { setPicking(null); e.stopPropagation(); return; }
     if ((e.target as HTMLElement).tagName === "TEXTAREA") discardRef.current = true;
   }
 
@@ -247,6 +259,11 @@ export default function StepPanel({
             </div>
           )}
         </Prop>
+        {edgeRowShown(msg, editing) && (
+          <Prop term="Связь">
+            <StepEdgeValue msg={msg} canPick={editing && picking !== "edge"} onPick={() => setPicking("edge")} />
+          </Prop>
+        )}
         {msg.technology && <Prop term="Технология">{msg.technology}</Prop>}
         {(linked || editing) && (
           <Prop term="Схема логики">
@@ -267,9 +284,9 @@ export default function StepPanel({
             ) : (
               <span className="ds-empty">не привязана</span>
             )}
-            {editing && !picking && (
+            {editing && picking !== "doc" && (
               <span className="sp-doc-acts">
-                <button type="button" className="sp-quiet" onClick={() => { setQuery(""); setPicking(true); }}>
+                <button type="button" className="sp-quiet" onClick={() => { setQuery(""); setPicking("doc"); }}>
                   {linked ? "Изменить" : "Выбрать"}
                 </button>
                 {linked && (
@@ -281,7 +298,16 @@ export default function StepPanel({
         )}
       </dl>
 
-      {editing && picking && (
+      {editing && picking === "edge" && (
+        <StepEdgePicker
+          processId={processId}
+          msg={msg}
+          onChoose={(edgeId) => { onLinkEdge(edgeId); setPicking(null); }}
+          onClose={() => setPicking(null)}
+        />
+      )}
+
+      {editing && picking === "doc" && (
         <div className="sp-picker">
           <div className="sp-picker-head">
             <input
@@ -292,7 +318,7 @@ export default function StepPanel({
               placeholder="поиск по имени, операции или объекту"
               autoFocus
             />
-            <button type="button" className="sp-quiet" onClick={() => setPicking(false)}>свернуть</button>
+            <button type="button" className="sp-quiet" onClick={() => setPicking(null)}>свернуть</button>
           </div>
           {/* Прокрутка обязательна: каталог монолита — две сотни строк (У5). */}
           <div className="sp-list">
@@ -309,7 +335,7 @@ export default function StepPanel({
                 key={d.id}
                 type="button"
                 className={"sp-row" + (d.id === msg.doc_id ? " is-current" : "")}
-                onClick={() => { onLinkDoc(d.id); setPicking(false); }}
+                onClick={() => { onLinkDoc(d.id); setPicking(null); }}
               >
                 <span className="sp-row-top">
                   <span className="sp-row-name">{d.name}</span>

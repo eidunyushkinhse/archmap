@@ -374,27 +374,39 @@ async def t_step_docs(client: ArchMapClient, args: dict[str, Any]) -> str:
     инструмента — не угадывать, а показать агенту допустимый выбор.
     """
     pid, pname = await resolve_project(client, args["project"])
-    path = f"/processes/{args['process_id']}/messages/{args['message_id']}/docs"
-    data = await client.request("GET", path, project_id=pid)
-    return f"Проект «{pname}» · чем можно задокументировать шаг\n\n" + render.step_docs(data)
+    base = f"/processes/{args['process_id']}/messages/{args['message_id']}"
+    data = await client.request("GET", f"{base}/docs", project_id=pid)
+    # Связи на выбор — вторым запросом. Сервер до 2026-12 их не отдаёт: каталог схем
+    # от этого не должен пропадать, поэтому отказ здесь — строка выдачи, а не ошибка.
+    try:
+        edges: list[dict[str, Any]] | None = await client.request(
+            "GET", f"{base}/edges", project_id=pid
+        )
+    except ArchMapError:
+        edges = None
+    return (
+        f"Проект «{pname}» · что можно привязать к шагу\n\n"
+        + render.step_docs(data) + "\n\n" + render.step_edges(edges)
+    )
 
 
 async def t_bind_step(client: ArchMapClient, args: dict[str, Any]) -> str:
     pid, pname = await resolve_project(client, args["project"])
-    if "doc_id" not in args:
+    if "doc_id" not in args and "edge_id" not in args:
         raise ArchMapError(
-            "Не передан doc_id: id схемы из archmap_step_docs либо null (снять привязку)."
+            "Не передан ни doc_id, ни edge_id: doc_id — схема логики из archmap_step_docs "
+            "(null снимает привязку), edge_id — связь оттуда же, если подходящих несколько."
         )
-    # ⚠️ Тело — РОВНО два поля: MessageUpdate несёт ещё caption и order, а бэкенд
-    # применяет пришедшие через exclude_unset — лишний ключ переписал бы подпись.
-    # doc_id кладём ВСЕГДА, в том числе null: пропуск ключа для бэка означает «не
-    # трогать привязку», а не «отвязать», и снятие молча ничего бы не сделало.
-    # Пустая строка — тот же null: клиенты MCP охотно выбрасывают из аргументов
-    # настоящий null, и без этого синонима снятие стало бы невыразимым.
-    body: dict[str, Any] = {
-        "doc_id": args["doc_id"] or None,
-        "base_version": args["base_version"],
-    }
+    # ⚠️ Тело — РОВНО переданные поля и версия: MessageUpdate несёт ещё caption и order,
+    # а бэкенд применяет пришедшие через exclude_unset — лишний ключ переписал бы подпись.
+    # Переданный doc_id кладём и null-ом: пропуск ключа для бэка означает «не трогать
+    # привязку», а не «отвязать», и снятие молча ничего бы не сделало. Пустая строка —
+    # тот же null: клиенты MCP охотно выбрасывают из аргументов настоящий null, и без
+    # этого синонима снятие стало бы невыразимым. С edge_id так же.
+    body: dict[str, Any] = {"base_version": args["base_version"]}
+    for key in ("doc_id", "edge_id"):
+        if key in args:
+            body[key] = args[key] or None
     path = f"/processes/{args['process_id']}/messages/{args['message_id']}"
     msg = await client.request("PATCH", path, project_id=pid, json=body)
     return f"Проект «{pname}» · привязка шага обновлена\n\n" + render.step_bound(msg)
@@ -2052,7 +2064,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "archmap_processes",
         "writes": False,
-        "description": "Бизнес-процессы проекта: без process_id — список (область и число шагов), с ним — участники, шаги сценария и фрагменты. У каждого шага видно, чем он задокументирован (схема логики с путём объекта) либо что привязки нет, а также его id и version — вход archmap_step_docs и archmap_bind_step. С mermaid=true — текст процесса в mermaid: его правят и записывают обратно archmap_process_apply.",
+        "description": "Бизнес-процессы проекта: без process_id — список (область и число шагов), с ним — участники, шаги сценария и фрагменты. У каждого шага видно, чем он задокументирован (схема логики с путём объекта) либо что привязки нет, связь, если её выбрали из нескольких подходящих, а также его id и version — вход archmap_step_docs и archmap_bind_step. С mermaid=true — текст процесса в mermaid: его правят и записывают обратно archmap_process_apply.",
         "schema": {
             "type": "object",
             "properties": {
@@ -2071,7 +2083,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "archmap_step_docs",
         "writes": False,
-        "description": "Схемы логики, которыми МОЖНО задокументировать шаг процесса: каталог считает сервер (схемы обоих участников и их потомков, схемы исполнителя шага — первыми и с пометкой «исполнитель»; «не описана» — заглушка разведки). Отсюда берут doc_id для archmap_bind_step. id и version самого шага — в выдаче archmap_processes с process_id.",
+        "description": "Что можно привязать к шагу процесса. Схемы логики, которыми МОЖНО задокументировать шаг: каталог считает сервер (схемы обоих участников и их потомков, схемы исполнителя шага — первыми и с пометкой «исполнитель»; «не описана» — заглушка разведки). И связи схемы, на которые шаг может встать: по тому же правилу, что подбор при записи процесса (связь в сторону шага между участниками и их вложенными объектами). Сам шаг встаёт только на единственную подходящую связь; из нескольких выбирают здесь. Отсюда берут doc_id и edge_id для archmap_bind_step. id и version самого шага — в выдаче archmap_processes с process_id.",
         "schema": {
             "type": "object",
             "properties": {
@@ -2117,7 +2129,8 @@ TOOLS: list[dict[str, Any]] = [
             "перед заменой ArchMap сохраняет версию проекта, в ней прежний текст процесса). "
             "Вызывать после archmap_process_preview с тем же text и mapping. Текст процесса для "
             "правки — archmap_processes с process_id и mermaid=true: строки «%% archmap-doc» в "
-            "нём сохраняют привязки шагов к схемам логики. Удаляет процесс archmap_delete."
+            "нём сохраняют привязки шагов к схемам логики, а строки «%% archmap-edge» — связи, "
+            "выбранные шагам из нескольких подходящих. Удаляет процесс archmap_delete."
         ),
         "schema": {
             "type": "object",
@@ -2141,7 +2154,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "archmap_bind_step",
         "writes": True,
-        "description": "Привязывает шаг процесса к схеме логики — говорит, ЧЕМ шаг задокументирован. Порядок: archmap_processes с process_id (у шага есть id и version) → archmap_step_docs (допустимые схемы) → сюда с выбранным doc_id. doc_id null (или пустая строка) — снять привязку; удалений тут нет, снятие обратимо. base_version — version шага из выдачи процесса: если шаг изменили в другой сессии, будет конфликт версий и надо перечитать процесс.",
+        "description": "Привязывает шаг процесса: к схеме логики (doc_id говорит, ЧЕМ шаг задокументирован) и к связи схемы (edge_id говорит, ПО КАКОЙ связи шаг идёт, когда подходящих несколько и шаг помечен «связь не выбрана»). Передайте одно из двух или оба. Порядок: archmap_processes с process_id (у шага есть id и version) → archmap_step_docs (допустимые схемы и связи) → сюда с выбранным doc_id или edge_id. doc_id null (или пустая строка) снимает привязку к схеме; удалений тут нет, снятие обратимо. Выбранная связь сохраняется и при перезаписи процесса текстом: archmap_processes с mermaid=true отдаёт её строкой «%% archmap-edge» перед шагом. base_version — version шага из выдачи процесса: если шаг изменили в другой сессии, будет конфликт версий и надо перечитать процесс.",
         "schema": {
             "type": "object",
             "properties": {
@@ -2152,12 +2165,16 @@ TOOLS: list[dict[str, Any]] = [
                     "type": ["string", "null"],
                     "description": "Схема логики из archmap_step_docs. null — снять привязку.",
                 },
+                "edge_id": {
+                    "type": "string",
+                    "description": "Связь схемы из archmap_step_docs (список подходящих шагу связей).",
+                },
                 "base_version": {
                     "type": "integer",
                     "description": "version шага из archmap_processes (защита от параллельной правки).",
                 },
             },
-            "required": ["project", "process_id", "message_id", "doc_id", "base_version"],
+            "required": ["project", "process_id", "message_id", "base_version"],
         },
         "handler": t_bind_step,
     },

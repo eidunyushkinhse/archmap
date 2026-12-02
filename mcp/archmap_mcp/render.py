@@ -995,10 +995,13 @@ STEP_KIND_WORD = {
     "async": "асинхронно",
     "self": "самосообщение",
 }
-# Чем сломан шаг — теми же словами, что чип на диаграмме (SequenceDiagram.tsx):
-# «связь удалили из схемы» и «канал стал асинхронным, ответа у него не бывает».
+# Чем сломан шаг — теми же словами, что чип на диаграмме (nodeTerms.STEP_BROKEN_LABEL):
+# связь не выбрана из нескольких подходящих, подходящей связи нет, канал стал
+# асинхронным и ответа у него не бывает. edge_deleted — версии до 2026-12.
 STEP_BROKEN_WORD = {
-    "edge_deleted": "связь удалена",
+    "not_chosen": "связь не выбрана",
+    "no_edge": "связи нет",
+    "edge_deleted": "связи нет",
     "leg_gone": "связь без ответа",
 }
 
@@ -1039,6 +1042,29 @@ def _step_binding(m: dict[str, Any]) -> str:
         return " · схема не привязана"
     where = f" ({m['doc_node_path']})" if m.get("doc_node_path") else ""
     return f" → схема «{m.get('doc_name', '?')}»{where}"
+
+
+def _edge_words(source: str, target: str, label: str | None, technology: str | None) -> str:
+    """Связь словами: подпись, технология и концы, как нарисована в схеме."""
+    head = f"«{label}»" if label else "без подписи"
+    tech = f" · {technology}" if technology else ""
+    return f"{head}{tech} ({source} → {target})"
+
+
+def _step_edge(m: dict[str, Any]) -> str:
+    """Связь шага, когда подходящих несколько: какая выбрана либо чем выбрать.
+    У шага с единственной подходящей связью это шум: он встаёт на неё сам."""
+    count = int(m.get("edge_candidates") or 0)
+    if count < 2 and m.get("edge_id"):
+        return ""
+    if m.get("edge_id") and m.get("edge_source_path") and m.get("edge_target_path"):
+        words = _edge_words(
+            str(m["edge_source_path"]), str(m["edge_target_path"]), m.get("edge_label"), None
+        )
+        return f"связь {words}"
+    if m.get("invalid_reason") == "not_chosen":
+        return f"подходящих связей {count}: выбрать archmap_step_docs → archmap_bind_step с edge_id"
+    return ""
 
 
 def process_detail(detail: dict[str, Any]) -> str:
@@ -1083,6 +1109,9 @@ def process_detail(detail: dict[str, Any]) -> str:
             marks.append(
                 "⚠ " + STEP_BROKEN_WORD.get(str(m.get("invalid_reason")), "шаг сломан")
             )
+        chosen = _step_edge(m)
+        if chosen:
+            marks.append(chosen)
         tail = " · " + " · ".join(marks) if marks else ""
         # id и version печатаются ВСЕГДА: это вход archmap_bind_step (CAS), и
         # без версии агенту пришлось бы перечитывать процесс ради одного числа.
@@ -1149,12 +1178,46 @@ def step_docs(data: dict[str, Any]) -> str:
     return head_line + "\n" + "\n".join(body)
 
 
+# Связей на выбор у шага немного (между парой участников), кап — страховка от
+# враждебной схемы, обрезка видна хвостом.
+EDGE_CHOICE_CAP = 40
+
+
+def step_edges(edges: list[dict[str, Any]] | None) -> str:
+    """Связи, на которые можно поставить шаг (StepEdgeOut). None — сервер их не отдал
+    (версия до 2026-12): каталог схем при этом показан, а выбор связи недоступен."""
+    if edges is None:
+        return "Связи на выбор сервер не отдал: выбор связи шагу появился в ArchMap 2026-12."
+    if not edges:
+        return (
+            "ПОДХОДЯЩИХ СВЯЗЕЙ НЕТ: в схеме нет связи в сторону шага между его участниками "
+            "и их вложенными объектами (у шага внутри участника связь не нужна)."
+        )
+    lines = [
+        f"  • {_edge_words(str(e.get('source_path')), str(e.get('target_path')), e.get('label'), e.get('technology'))}"
+        f"  edge_id={e.get('edge_id', '?')}"
+        for e in edges
+    ]
+    if len(edges) == 1:
+        head = "ПОДХОДЯЩАЯ СВЯЗЬ (одна, шаг встаёт на неё сам):"
+    else:
+        head = f"ПОДХОДЯЩИЕ СВЯЗИ ({len(edges)}), выбор — archmap_bind_step с edge_id:"
+    return head + "\n" + "\n".join(_capped(lines, EDGE_CHOICE_CAP, ("связь", "связи", "связей")))
+
+
 def step_bound(m: dict[str, Any]) -> str:
     """Итог привязки: новое состояние шага и НОВАЯ версия — следующая правка идёт
     от неё, иначе CAS вернёт 409 на ровном месте."""
+    broken = (
+        " · ⚠ " + STEP_BROKEN_WORD.get(str(m.get("invalid_reason")), "шаг сломан")
+        if not m.get("valid", True)
+        else ""
+    )
+    chosen = _step_edge(m)
     return (
-        f"Шаг {m.get('order', '?')} «{m.get('caption') or '—'}»{_step_binding(m)}"
-        f"  id={m.get('id', '?')} version={m.get('version', '?')}"
+        f"Шаг {m.get('order', '?')} «{m.get('caption') or '—'}»{broken}"
+        + (f" · {chosen}" if chosen else "")
+        + f"{_step_binding(m)}  id={m.get('id', '?')} version={m.get('version', '?')}"
     )
 
 
@@ -2307,6 +2370,8 @@ def _processes_report(items: list[dict[str, Any]]) -> list[str]:
             bits.append(f"шагов со схемой {p['doc_linked']}")
         if p.get("doc_unresolved"):
             bits.append(f"схема не найдена у {p['doc_unresolved']} ⚠")
+        if p.get("edge_unresolved"):
+            bits.append(f"выбранная связь не найдена у {p['edge_unresolved']} ⚠")
         if p.get("unsupported"):
             bits.append(f"не поддержано: {len(p['unsupported'])}")
         out.append(f"  • {p.get('process_id')}: " + ", ".join(bits))
@@ -2795,7 +2860,10 @@ def deletion_report(pname: str, data: dict[str, Any]) -> str:
 # Почему шаг не встал на связь — словами для агента (ImportStepStatus бэкенда).
 STEP_PROBLEM = {
     "no_channel": "связи между объектами в эту сторону нет",
-    "ambiguous": "подходящих связей несколько, выбрать может только человек",
+    "ambiguous": (
+        "подходящих связей несколько: после записи выберите связь шагу (archmap_step_docs, "
+        "затем archmap_bind_step с edge_id)"
+    ),
     "unbound": "участник без объекта",
 }
 
@@ -2832,6 +2900,11 @@ def _step_problems(data: dict[str, Any]) -> list[str]:
             lines.append(f"{what}: {problem}")
         if st.get("doc_status") == "unresolved":
             lines.append(f"{what}: схема логики «{st.get('doc_address')}» не найдена или неоднозначна")
+        if st.get("edge_status") == "unresolved":
+            lines.append(
+                f"{what}: связь «{st.get('edge_address')}» не найдена среди подходящих шагу "
+                "или неоднозначна"
+            )
     return lines
 
 
@@ -2893,6 +2966,9 @@ def process_import_result(
     linked, unresolved = int(result.get("doc_linked") or 0), int(result.get("doc_unresolved") or 0)
     if linked or unresolved:
         out.append(f"Привязок к схемам логики: {linked}, не найдено {unresolved}.")
+    chosen, lost = int(result.get("edge_linked") or 0), int(result.get("edge_unresolved") or 0)
+    if chosen or lost:
+        out.append(f"Выбранных связей: {chosen}, не найдено {lost}.")
     problems = _step_problems(preview)
     if problems:
         out += ["ШАГИ БЕЗ СВЯЗИ ИЛИ СХЕМЫ (видны в рекомендациях проекта):", *problems]

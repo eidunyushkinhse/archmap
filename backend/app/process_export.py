@@ -18,6 +18,12 @@
 — по ней создание из архива привяжет его к ПРАВИЛЬНОМУ узлу, а имя, которое
 видит человек, остаётся голым; привязка шага к схеме тёзки пишется адресом узла
 с уточнителем. Без тёзок и одноимённых узлов вывод прежний байт-в-байт.
+
+Связь, которую шагу выбрали из нескольких подходящих, едет строкой «%% archmap-edge:
+источник → цель · подпись · технология» перед шагом (2026-12): перезапись процесса
+текстом и ввоз архива сами ставят шаг только на единственную подходящую связь, и без
+строки выбор пропадал бы. Шагам с единственной подходящей связью строка не нужна —
+их вывод прежний байт-в-байт.
 """
 
 import uuid
@@ -29,6 +35,35 @@ from app.text import sequence_text
 
 # Чистка текста реплики/условия — app.text.sequence_text: Mermaid обрывает оператор на
 # переводе строки и плохо реагирует на «;».
+
+# Прочерк вместо пустого текста: подписи шага и подписи связи в адресе.
+PLACEHOLDER = "—"
+# Разделители адреса связи «источник → цель · подпись · технология».
+EDGE_ARROW = " → "
+EDGE_SEP = " · "
+
+
+def edge_address(
+    source_path: str, target_path: str, label: str | None, technology: str | None
+) -> str:
+    """Адрес связи для «%% archmap-edge:», полный: концы, подпись (прочерк, если её
+    нет) и технология, если она есть. Между одними концами связей бывает несколько
+    (рабочий канал и поток ошибок), их различает подпись, а одноимённые — технология.
+    Путями, а не id: так выбор переживает и ввоз архива в другой проект."""
+    head = f"{source_path}{EDGE_ARROW}{target_path}{EDGE_SEP}{label or PLACEHOLDER}"
+    return f"{head}{EDGE_SEP}{technology}" if technology else head
+
+
+def edge_address_forms(
+    source_path: str, target_path: str, label: str | None, technology: str | None
+) -> list[str]:
+    """Записи адреса связи, которые принимает ввоз: полная (её пишет выгрузка) и
+    короче, по которым связь тоже различима (концы; концы и подпись). Человек или
+    агент вправе написать кратчайшую."""
+    ends = f"{source_path}{EDGE_ARROW}{target_path}"
+    return [ends, f"{ends}{EDGE_SEP}{label or PLACEHOLDER}", edge_address(
+        source_path, target_path, label, technology
+    )]
 
 
 # Стрелка Mermaid по виду сообщения: return — пунктир с возвратом, async —
@@ -128,14 +163,20 @@ def detail_to_mermaid(
 
         # 3) Само сообщение. Привязка к схеме логики — отдельной строкой перед
         #    шагом (Ф7): адрес «путь узла / имя схемы», импорт сверяет его целиком.
+        #    Связь, выбранная из нескольких подходящих, — тоже строкой перед шагом.
         frm = alias.get(m.from_participant_id)
         to = alias.get(m.to_participant_id)
         if frm and to:
+            if m.edge_id and m.edge_candidates > 1 and m.edge_source_path and m.edge_target_path:
+                edge = edge_address(
+                    m.edge_source_path, m.edge_target_path, m.edge_label, m.technology
+                )
+                lines.append(f"{_indent(depth)}%% archmap-edge: {sequence_text(edge)}")
             if m.doc_id and m.doc_node_path and m.doc_name:
                 node_addr = (doc_node_addresses or {}).get(m.doc_id, m.doc_node_path)
                 addr = sequence_text(f"{node_addr} / {m.doc_name}")
                 lines.append(f"{_indent(depth)}%% archmap-doc: {addr}")
-            lines.append(f"{_indent(depth)}{frm}{_arrow(m.kind)}{to}: {sequence_text(m.caption) or '—'}")
+            lines.append(f"{_indent(depth)}{frm}{_arrow(m.kind)}{to}: {sequence_text(m.caption) or PLACEHOLDER}")
 
         # 4) Закрываем фрагменты, заканчивающиеся на строке i (внутренние/узкие — раньше).
         closing = sorted((f for f in frags if f.to_row == i), key=lambda f: -f.from_row)

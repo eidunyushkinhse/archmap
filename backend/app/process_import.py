@@ -10,11 +10,14 @@
 строки НЕ выпадают молча — они уходят в отчёт (unsupported), иначе пользователь
 считал бы импорт полным.
 
-Две директивы кругового прогона архива (строки-комментарии mermaid): «%% archmap-doc:
-адрес схемы» перед шагом — привязка шага к схеме логики, и «%% archmap-node: адрес
+Три директивы кругового прогона архива (строки-комментарии mermaid): «%% archmap-doc:
+адрес схемы» перед шагом — привязка шага к схеме логики, «%% archmap-edge: адрес связи»
+перед шагом — связь, выбранная шагу из нескольких подходящих, и «%% archmap-node: адрес
 узла» перед участником — узел участника, чьё имя в проекте не уникально (тёзки).
 Адрес узла — путь с уточнителями тёзок (app/node_ref.py); разрешился однозначно —
 участник привязывается к этому узлу, иначе сопоставление по имени, как всегда.
+Адрес связи сверяется только среди связей, подходящих шагу: разрешился однозначно —
+шаг встаёт на неё, иначе автоподбор, как всегда, а строка уходит в отчёт превью.
 """
 
 import re
@@ -42,7 +45,8 @@ from app.models.process_participant import ProcessParticipant
 from app.models.project import Project
 from app.models.user import User
 from app.node_ref import NodeIndex, node_addresses, qualified_node_hits
-from app.processes import legs_for_edge, node_path, resolve_to_participant
+from app.process_export import PLACEHOLDER, edge_address_forms
+from app.processes import channel_index, node_path
 from app.schemas.process_import import (
     ImportNodeCandidate,
     ImportParticipantPreview,
@@ -75,6 +79,9 @@ _IGNORED_RE = re.compile(
 _DOC_RE = re.compile(r"^%%\s*archmap-doc:\s*(.+)$", re.IGNORECASE)
 # Узел СЛЕДУЮЩЕГО участника (архив пишет его участникам с неуникальным именем).
 _NODE_RE = re.compile(r"^%%\s*archmap-node:\s*(.+)$", re.IGNORECASE)
+# Связь СЛЕДУЮЩЕГО шага, выбранная из нескольких подходящих (выгрузка пишет её только
+# таким шагам, app/process_export.py).
+_EDGE_RE = re.compile(r"^%%\s*archmap-edge:\s*(.+)$", re.IGNORECASE)
 
 
 @dataclass
@@ -86,6 +93,9 @@ class ParsedMessage:
     # Адрес схемы логики из «%% archmap-doc: путь узла / имя схемы» перед шагом (Ф7).
     # Резолв в doc_id — на применении; не разрешился — шаг едет непривязанным.
     doc_address: str | None = None
+    # Адрес связи из «%% archmap-edge: источник → цель · подпись» перед шагом.
+    # Не разрешился среди подходящих шагу связей — автоподбор, как без строки.
+    edge_address: str | None = None
 
 
 @dataclass
@@ -133,6 +143,8 @@ def parse_sequence(text: str) -> ParsedDiagram:
     stack: list[ParsedFragment] = []
     # Отложенный адрес схемы: «%% archmap-doc: …» привязывается к СЛЕДУЮЩЕМУ шагу.
     pending_doc: str | None = None
+    # Отложенный адрес связи: «%% archmap-edge: …» — тоже к СЛЕДУЮЩЕМУ шагу.
+    pending_edge: str | None = None
     # Отложенный адрес узла: «%% archmap-node: …» — к СЛЕДУЮЩЕМУ объявлению участника.
     pending_node: str | None = None
 
@@ -156,11 +168,16 @@ def parse_sequence(text: str) -> ParsedDiagram:
             # это понятая строка без содержимого для импорта, а не непонятая.
             m = _DOC_RE.match(line)
             n = _NODE_RE.match(line)
+            e = _EDGE_RE.match(line)
             if m:
                 if pending_doc is not None:
                     # Две привязки подряд: первая осталась бы без шага — в отчёт.
                     out.unsupported.append(f"%% archmap-doc: {pending_doc}")
                 pending_doc = m.group(1).strip() or None
+            elif e:
+                if pending_edge is not None:
+                    out.unsupported.append(f"%% archmap-edge: {pending_edge}")
+                pending_edge = e.group(1).strip() or None
             elif n:
                 drop_pending_node()  # два адреса подряд: первый остался бы без участника
                 pending_node = n.group(1).strip() or None
@@ -238,13 +255,19 @@ def parse_sequence(text: str) -> ParsedDiagram:
                 out.participants.append((alias, alias))
         text_caption = caption.strip() or None
         out.messages.append(
-            ParsedMessage(frm=frm, to=to, leg=leg, caption=text_caption, doc_address=pending_doc)
+            ParsedMessage(
+                frm=frm, to=to, leg=leg, caption=text_caption,
+                doc_address=pending_doc, edge_address=pending_edge,
+            )
         )
         pending_doc = None
+        pending_edge = None
 
     # Привязка, за которой не пришло ни одного шага, — в отчёт, а не в тишину.
     if pending_doc is not None:
         out.unsupported.append(f"%% archmap-doc: {pending_doc}")
+    if pending_edge is not None:
+        out.unsupported.append(f"%% archmap-edge: {pending_edge}")
     drop_pending_node()
 
     # Незакрытые фрагменты: закрываем последним сообщением — терять блок хуже, чем
@@ -259,8 +282,7 @@ def parse_sequence(text: str) -> ParsedDiagram:
 
 
 # Экспорт чистит текст так же (схлопывает пробелы, «;» → «,») и подставляет прочерк
-# вместо пустой подписи — сверяем по той же норме, иначе сравнение врало бы.
-_EXPORT_PLACEHOLDER = "—"
+# (PLACEHOLDER) вместо пустой подписи — сверяем по той же норме, иначе сравнение врало бы.
 
 
 def caption_for_import(raw: str | None) -> str | None:
@@ -273,33 +295,9 @@ def caption_for_import(raw: str | None) -> str | None:
     Прочерк «—», которым экспорт обозначает пустую подпись, по-прежнему читается как
     «подписи нет», а не как текст из тире.
     """
-    if raw is None or sequence_text(raw) in ("", _EXPORT_PLACEHOLDER):
+    if raw is None or sequence_text(raw) in ("", PLACEHOLDER):
         return None
     return raw
-
-
-def channels_for(
-    edges: list[Edge],
-    all_nodes: dict[uuid.UUID, Node],
-    participant_ids: set[uuid.UUID],
-    from_node: uuid.UUID,
-    to_node: uuid.UUID,
-    leg: MessageLeg,
-) -> list[Edge]:
-    """Каналы, чьё плечо `leg` проецируется ровно на эту пару узлов.
-
-    Шаг встаёт на канал, только если он единственный. Несколько кандидатов (между
-    парой бывает и REST, и Kafka) — выбирать за пользователя нельзя, шаг останется
-    повисшим и попадёт в отчёт.
-    """
-    return [
-        edge
-        for edge in edges
-        for lg in legs_for_edge(edge)
-        if lg.leg == leg
-        and resolve_to_participant(lg.from_id, participant_ids, all_nodes) == from_node
-        and resolve_to_participant(lg.to_id, participant_ids, all_nodes) == to_node
-    ]
 
 
 def _norm_address(raw: str) -> str:
@@ -389,6 +387,8 @@ class StepPlan:
     status: ImportStepStatus
     doc: NodeDoc | None
     doc_status: ImportDocStatus | None
+    # Строка «%% archmap-edge:» у шага: разрешилась (linked) или нет (unresolved).
+    edge_status: ImportDocStatus | None = None
 
 
 @dataclass
@@ -442,6 +442,33 @@ def _step_status(
     return None, "ambiguous" if found else "no_channel"
 
 
+def _chosen_edge(
+    address: str, found: list[Edge], all_nodes: dict[uuid.UUID, Node]
+) -> Edge | None:
+    """Связь по адресу «%% archmap-edge:» среди подходящих шагу (found) — только
+    однозначная: выбирать за пользователя нельзя (тот же принцип, что у автоподбора).
+    Сверка целой строкой с каждой записью адреса связи, без разбора на части: « / » и
+    « · » законны и в именах, и в подписях."""
+    key = _norm_address(address)
+    hits = [
+        e
+        for e in found
+        if e.source_id in all_nodes
+        and e.target_id in all_nodes
+        and key
+        in {
+            _norm_address(form)
+            for form in edge_address_forms(
+                node_path(all_nodes, e.source_id),
+                node_path(all_nodes, e.target_id),
+                e.label,
+                e.technology,
+            )
+        }
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
 def plan_import(
     db: Session,
     project_id: uuid.UUID,
@@ -449,12 +476,14 @@ def plan_import(
     mapping: dict[str, uuid.UUID | None],
     all_nodes: dict[uuid.UUID, Node],
 ) -> ImportPlan:
-    """Участники по mapping, у каждого шага — канал (только единственный подходящий) и
-    схема логики по адресу (только однозначный). Ничего не пишет."""
+    """Участники по mapping, у каждого шага — канал (выбранный строкой «%% archmap-edge:»,
+    иначе только единственный подходящий) и схема логики по адресу (только однозначный).
+    Ничего не пишет."""
     parts = _plan_parts(parsed, mapping, all_nodes)
     by_alias = {p.alias: p for p in parts}
     edges = db.query(Edge).filter(Edge.project_id == project_id).all()
     participant_ids = {p.node.id for p in parts if p.node is not None}
+    index = channel_index(edges, participant_ids, all_nodes)
     # Адреса привязок (Ф7) — картой один раз на импорт, не запросом на шаг.
     doc_map = (
         _doc_address_map(db, project_id, all_nodes)
@@ -465,11 +494,19 @@ def plan_import(
     for msg in parsed.messages:
         frm, to = by_alias[msg.frm], by_alias[msg.to]
         found = (
-            channels_for(edges, all_nodes, participant_ids, frm.node.id, to.node.id, msg.leg)
+            index.get((frm.node.id, to.node.id, msg.leg), [])
             if frm is not to and frm.node is not None and to.node is not None
             else []
         )
         edge, status = _step_status(frm, to, found)
+        # Выбор из нескольких (строка «%% archmap-edge:») главнее автоподбора; не
+        # разрешился — остаётся автоподбор, а строка уходит в отчёт превью.
+        edge_status: ImportDocStatus | None = None
+        if msg.edge_address:
+            chosen = _chosen_edge(msg.edge_address, found, all_nodes)
+            if chosen is not None:
+                edge, status = chosen, "attached"
+            edge_status = "linked" if chosen is not None else "unresolved"
         # Привязка к схеме (Ф7): только однозначный адрес; промах и коллизия — шаг
         # едет непривязанным и честно попадает в алерт полноты AL34.
         doc: NodeDoc | None = None
@@ -478,7 +515,7 @@ def plan_import(
             candidates = doc_map.get(_norm_address(msg.doc_address), [])
             doc = candidates[0] if len(candidates) == 1 else None
             doc_status = "linked" if doc is not None else "unresolved"
-        steps.append(StepPlan(msg, frm, to, edge, status, doc, doc_status))
+        steps.append(StepPlan(msg, frm, to, edge, status, doc, doc_status, edge_status))
     return ImportPlan(parsed=parsed, parts=parts, steps=steps)
 
 
@@ -557,6 +594,8 @@ def build_preview(
                 status=st.status,
                 doc_address=st.msg.doc_address,
                 doc_status=st.doc_status,
+                edge_address=st.msg.edge_address,
+                edge_status=st.edge_status,
             )
             for order, st in enumerate(plan.steps)
         ],
@@ -612,6 +651,7 @@ def _write(db: Session, proc: BusinessProcess, plan: ImportPlan) -> ProcessImpor
             )
         )
     docs = [st.doc_status for st in plan.steps]
+    chosen = [st.edge_status for st in plan.steps]
     return ProcessImportResult(
         process_id=proc.id,
         participants=len(plan.parts),
@@ -621,6 +661,8 @@ def _write(db: Session, proc: BusinessProcess, plan: ImportPlan) -> ProcessImpor
         unsupported=plan.parsed.unsupported,
         doc_linked=docs.count("linked"),
         doc_unresolved=docs.count("unresolved"),
+        edge_linked=chosen.count("linked"),
+        edge_unresolved=chosen.count("unresolved"),
         **_counts(plan),
     )
 

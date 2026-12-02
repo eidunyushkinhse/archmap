@@ -64,13 +64,15 @@ from app.node_ref import node_addresses
 # Приватное из соседей — осознанно: регулярка привязки и норма адреса должны быть
 # ОДНИМИ И ТЕМИ ЖЕ, что у разбора процессов, иначе переписанный адрес не совпадёт
 # с тем, который импорт потом ищет. Тот же приём, что у unified_import с _read_zip.
-from app.process_import import _DOC_RE, _NODE_RE, _norm_address
+from app.process_export import EDGE_ARROW, EDGE_SEP
+from app.process_import import _DOC_RE, _EDGE_RE, _NODE_RE, _norm_address
 from app.process_import import apply_import as apply_process_import
 from app.process_import import build_preview as build_process_preview
 from app.schemas.archive import ArchiveImportResult
 from app.schemas.channels_import import ChannelsImportReport
 from app.schemas.config_import import ConfigImportReport
 from app.schemas.data_import import DataImportReport
+from app.text import sequence_text
 from app.unified_import import (
     SEP,
     DocIn,
@@ -505,30 +507,58 @@ def _free_name(base: str, taken: set[str]) -> str:
     return f"{base} ({n})"
 
 
-def _rewrite_doc_addresses(text: str, addresses: dict[str, str]) -> str:
-    """Переписать адреса привязок шагов; остальной текст — байт-в-байт.
+def _rewrite_process_text(text: str, docs: dict[str, str], nodes: dict[str, str]) -> str:
+    """Адреса в тексте процесса — из координат архива в координаты проекта; остальной
+    текст — байт-в-байт.
 
-    Трогаем ТОЛЬКО строки «%% archmap-doc: …» (регистронезависимо, как разбор):
-    процесс — авторский документ пользователя, и любое другое изменение его текста
-    было бы самоуправством."""
-    return _rewrite_lines(text, _DOC_RE, "archmap-doc", addresses)
+    Трогаем ТОЛЬКО строки-директивы (регистронезависимо, как разбор): процесс —
+    авторский документ пользователя, и любое другое изменение его текста было бы
+    самоуправством. docs — адреса привязок шагов к схемам («%% archmap-doc: …»),
+    nodes — адреса узлов: участников с неуникальным именем («%% archmap-node: …») и
+    концов связи, выбранной шагу из нескольких («%% archmap-edge: …»)."""
+    text = _rewrite_lines(text, _DOC_RE, "archmap-doc", lambda a: docs.get(_norm_address(a)))
+    text = _rewrite_lines(text, _NODE_RE, "archmap-node", lambda a: nodes.get(_norm_address(a)))
+    return _rewrite_lines(
+        text, _EDGE_RE, "archmap-edge", lambda a: _edge_address(sequence_text(a), nodes)
+    )
 
 
-def _rewrite_node_addresses(text: str, addresses: dict[str, str]) -> str:
-    """Переписать адреса узлов участников («%% archmap-node: …», их архив пишет
-    участникам с неуникальным именем) из координат архива в координаты проекта."""
-    return _rewrite_lines(text, _NODE_RE, "archmap-node", addresses)
+def _edge_address(address: str, nodes: dict[str, str]) -> str | None:
+    """Адрес связи «источник → цель[ · подпись · технология]» с концами в координатах
+    проекта; подпись и технология — как есть. None — концы не узнаны однозначно.
+
+    Разрез ищется перебором: « → » и « · » законны и в именах узлов, поэтому годится
+    только разрез, при котором ОБА конца — известные адреса, и такой разрез один."""
+    hits: set[str] = set()
+    for i in _positions(address, EDGE_ARROW):
+        source = nodes.get(_norm_address(address[:i]))
+        if source is None:
+            continue
+        rest = address[i + len(EDGE_ARROW):]
+        for j in [*_positions(rest, EDGE_SEP), len(rest)]:
+            target = nodes.get(_norm_address(rest[:j]))
+            if target is not None:
+                hits.add(f"{source}{EDGE_ARROW}{target}{rest[j:]}")
+    return hits.pop() if len(hits) == 1 else None
+
+
+def _positions(text: str, sep: str) -> list[int]:
+    """Все вхождения разделителя."""
+    out: list[int] = []
+    i = text.find(sep)
+    while i >= 0:
+        out.append(i)
+        i = text.find(sep, i + 1)
+    return out
 
 
 def _rewrite_lines(
-    text: str, pattern: re.Pattern[str], directive: str, addresses: dict[str, str]
+    text: str, pattern: re.Pattern[str], directive: str, rewrite: Callable[[str], str | None]
 ) -> str:
-    if not addresses:
-        return text
     out: list[str] = []
     for line in text.splitlines(keepends=True):
         m = pattern.match(line.strip())
-        new = addresses.get(_norm_address(m.group(1))) if m else None
+        new = rewrite(m.group(1)) if m else None
         if new is None:
             out.append(line)
             continue
@@ -737,8 +767,9 @@ def apply_unified_plan(
                 f"процесс «{item.name}» из входа «{item.origin_label}» приехал под именем "
                 f"«{proc_name}»: процессы не сливаются"
             )
-        text = _rewrite_doc_addresses(item.text, addresses.get(item.origin, {}))
-        text = _rewrite_node_addresses(text, participants.get(item.origin, {}))
+        text = _rewrite_process_text(
+            item.text, addresses.get(item.origin, {}), participants.get(item.origin, {})
+        )
         preview = build_process_preview(db, project.id, text, proc_name)
         mapping = {p.alias: p.node_id for p in preview.participants}
         _, result = apply_process_import(db, project.id, text, proc_name, mapping)

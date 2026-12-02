@@ -129,7 +129,7 @@ async def test_сломанный_шаг_назван_словами_интер�
     client: ArchMapClient, api: FakeApi
 ) -> None:
     api.get(f"/processes/{PROC}", detail(messages=[
-        message(valid=False, invalid_reason="edge_deleted"),
+        message(valid=False, invalid_reason="no_edge"),
         message(id=M2, order=1, valid=False, invalid_reason="leg_gone",
                 leg="return", kind="return"),
     ]))
@@ -138,8 +138,9 @@ async def test_сломанный_шаг_назван_словами_интер�
         "archmap_processes", {"project": "Ярмарка", "process_id": PROC}, client
     )
 
-    assert "⚠ связь удалена" in out
+    assert "⚠ связи нет" in out
     assert "⚠ связь без ответа" in out
+    assert "связь удалена" not in out
 
 
 async def test_непривязанный_участник_и_фрагменты_видны(
@@ -523,3 +524,141 @@ async def test_пустой_текст_процесса_отказ_до_запр
     with pytest.raises(ArchMapError, match="text пуст"):
         await tools.call("archmap_process_apply", {"project": "Ярмарка", "text": "  "}, client)
     assert not [c for c in api.calls if "/processes" in c.url.path]
+
+
+# ── Связь шагу из нескольких подходящих (репорт агента 2026-12-01) ───────────
+
+EDGES_PATH = f"/processes/{PROC}/messages/{M1}/edges"
+E1 = "77777777-7777-7777-7777-777777777771"
+E2 = "77777777-7777-7777-7777-777777777772"
+
+
+def step_edge(**over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "edge_id": E1, "source_path": "Ярмарка / Заказы / Публикатор", "target_path": "Ярмарка / Шина",
+        "label": "заказ создан", "technology": "Kafka", "synchronous": False,
+    }
+    fields.update(over)
+    return dump("StepEdgeOut", **fields)
+
+
+async def test_шаг_без_выбранной_связи_говорит_чем_выбрать(
+    client: ArchMapClient, api: FakeApi
+) -> None:
+    api.get(f"/processes/{PROC}", detail(messages=[
+        message(valid=False, invalid_reason="not_chosen", edge_candidates=2, kind="async"),
+        message(id=M2, order=1, edge_id=E2, valid=True, edge_candidates=2, kind="async",
+                edge_source_path="Ярмарка / Заказы / Журнал", edge_target_path="Ярмарка / Шина",
+                edge_label="отказ записан"),
+    ]))
+
+    out = await tools.call(
+        "archmap_processes", {"project": "Ярмарка", "process_id": PROC}, client
+    )
+
+    assert "⚠ связь не выбрана · подходящих связей 2: выбрать archmap_step_docs" in out
+    assert "связь «отказ записан» (Ярмарка / Заказы / Журнал → Ярмарка / Шина)" in out
+
+
+async def test_каталог_шага_показывает_связи_на_выбор(
+    client: ArchMapClient, api: FakeApi
+) -> None:
+    api.get(CATALOG_PATH, catalog())
+    api.get(EDGES_PATH, [
+        step_edge(),
+        step_edge(edge_id=E2, source_path="Ярмарка / Заказы / Журнал", label="отказ записан"),
+    ])
+
+    out = await tools.call(
+        "archmap_step_docs",
+        {"project": "Ярмарка", "process_id": PROC, "message_id": M1},
+        client,
+    )
+
+    assert "ПОДХОДЯЩИЕ СХЕМЫ ЛОГИКИ (1)" in out
+    assert "ПОДХОДЯЩИЕ СВЯЗИ (2), выбор — archmap_bind_step с edge_id:" in out
+    assert (
+        f"«заказ создан» · Kafka (Ярмарка / Заказы / Публикатор → Ярмарка / Шина)  edge_id={E1}"
+    ) in out
+    assert f"«отказ записан» · Kafka (Ярмарка / Заказы / Журнал → Ярмарка / Шина)  edge_id={E2}" in out
+
+
+async def test_каталог_шага_без_связей_и_у_старого_сервера(
+    client: ArchMapClient, api: FakeApi
+) -> None:
+    api.get(CATALOG_PATH, catalog())
+    api.get(EDGES_PATH, [])
+    пусто = await tools.call(
+        "archmap_step_docs", {"project": "Ярмарка", "process_id": PROC, "message_id": M1}, client
+    )
+    del api.routes[("GET", EDGES_PATH)]  # сервер до 2026-12: ручки нет, каталог схем остаётся
+    старый = await tools.call(
+        "archmap_step_docs", {"project": "Ярмарка", "process_id": PROC, "message_id": M1}, client
+    )
+
+    assert "ПОДХОДЯЩИХ СВЯЗЕЙ НЕТ" in пусто
+    assert "ПОДХОДЯЩИЕ СХЕМЫ ЛОГИКИ (1)" in старый
+    assert "Связи на выбор сервер не отдал" in старый
+
+
+async def test_выбор_связи_шлёт_только_edge_id_и_версию(
+    client: ArchMapClient, api: FakeApi
+) -> None:
+    api.patch(BIND_PATH, message(edge_id=E2, edge_candidates=2, kind="async", version=4,
+                                 edge_source_path="Ярмарка / Заказы / Журнал",
+                                 edge_target_path="Ярмарка / Шина", edge_label="отказ записан"))
+
+    out = await tools.call(
+        "archmap_bind_step",
+        {"project": "Ярмарка", "process_id": PROC, "message_id": M1,
+         "edge_id": E2, "base_version": 3},
+        client,
+    )
+
+    body, raw = bind_body(api)
+    # Привязку к схеме не трогаем: doc_id не передан — ключа в теле нет.
+    assert set(raw) == {"edge_id", "base_version"}
+    assert str(body.edge_id) == E2 and "doc_id" not in body.model_fields_set
+    assert "связь «отказ записан» (Ярмарка / Заказы / Журнал → Ярмарка / Шина)" in out
+    assert "version=4" in out
+
+
+async def test_связь_и_схема_привязываются_одним_вызовом(
+    client: ArchMapClient, api: FakeApi
+) -> None:
+    api.patch(BIND_PATH, message(edge_id=E1, doc_id=DOC, version=4))
+
+    await tools.call(
+        "archmap_bind_step",
+        {"project": "Ярмарка", "process_id": PROC, "message_id": M1,
+         "edge_id": E1, "doc_id": DOC, "base_version": 3},
+        client,
+    )
+
+    _, raw = bind_body(api)
+    assert set(raw) == {"edge_id", "doc_id", "base_version"}
+
+
+async def test_проверка_и_запись_называют_выбранную_связь_которая_не_нашлась(
+    api: FakeApi, client: ArchMapClient
+) -> None:
+    """Строка «%% archmap-edge:» не нашла связи среди подходящих шагу: агент видит её до
+    записи и число после, а шаг с несколькими связями получает совет, чем выбрать."""
+    steps = [
+        {"order": 0, "from_name": "Заказы", "to_name": "Шина", "caption": "публикует",
+         "status": "ambiguous", "doc_address": None, "doc_status": None,
+         "edge_address": "Ярмарка / Заказы → Шина · старая", "edge_status": "unresolved"},
+    ]
+    api.post("/processes/import/preview", preview_reply(steps=steps, dangling=1))
+    api.post("/processes/import", result_reply(edge_linked=0, edge_unresolved=1))
+
+    preview = await tools.call(
+        "archmap_process_preview", {"project": "Ярмарка", "text": TEXT, "name": "Публикация"}, client
+    )
+    result = await tools.call(
+        "archmap_process_apply", {"project": "Ярмарка", "text": TEXT, "name": "Публикация"}, client
+    )
+
+    assert "«публикует»: подходящих связей несколько: после записи выберите связь шагу" in preview
+    assert "связь «Ярмарка / Заказы → Шина · старая» не найдена среди подходящих шагу" in preview
+    assert "Выбранных связей: 0, не найдено 1." in result

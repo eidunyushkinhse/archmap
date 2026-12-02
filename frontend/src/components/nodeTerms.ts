@@ -3,8 +3,8 @@
 // («Брокер» в вопросах против «Брокер сообщений» везде остальном). С 2026-10-31 — одним
 // словом «Брокер» везде, как в строке «Тип» (решение владельца).
 import type {
-  Node, NodeApproval, NodeDocKind, NodeElement, NodeShape, NodeStatus, SiteKind, VersionCategory,
-  VersionItemStatus,
+  MessageInvalidReason, Node, NodeApproval, NodeDocKind, NodeElement, NodeShape, NodeStatus,
+  SiteKind, VersionCategory, VersionItemStatus,
 } from "../types";
 
 export const SHAPE_LABEL: Record<NodeShape, string> = {
@@ -94,6 +94,17 @@ export const DOC_KIND_LABEL: Record<NodeDocKind, string> = {
   worker: "Воркер",
 };
 export const DOC_KIND_ORDER: NodeDocKind[] = ["operation", "worker"];
+
+// Чем сломан шаг процесса — пометка на диаграмме и в панели шага. Причина пустой связи
+// считается по схеме сейчас: подходящие связи есть — «не выбрана», нет — «связи нет».
+// edge_deleted приходит только из версий, снятых до 2026-12: откуда там пустая связь,
+// не узнать, поэтому нейтральное «связи нет».
+export const STEP_BROKEN_LABEL: Record<MessageInvalidReason, string> = {
+  not_chosen: "связь не выбрана",
+  no_edge: "связи нет",
+  leg_gone: "связь без ответа",
+  edge_deleted: "связи нет",
+};
 
 // Категории дельты версий документации (docs/tasks/doc-versions.md §4, §7) — одна запись
 // на категорию: подпись в списке элементов, форма внутри фразы «Есть изменения с v3:

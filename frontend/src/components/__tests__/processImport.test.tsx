@@ -60,7 +60,7 @@ const CLEAN: ProcessImportPreview = {
 };
 
 // С проблемами: участник без объекта (двое тёзок), шаг без связи, непонятая строка,
-// ненайденная привязка к схеме логики.
+// ненайденная привязка к схеме логики, ненайденная выбранная связь.
 const PROBLEMS: ProcessImportPreview = {
   ...CLEAN,
   participants: [
@@ -79,6 +79,7 @@ const PROBLEMS: ProcessImportPreview = {
     step(0, "unbound", { caption: "выставить счёт" }),
     step(1, "attached", { doc_address: "Ярмарка / Нет схемы", doc_status: "unresolved" }),
     step(2, "self"),
+    step(3, "attached", { edge_address: "Ярмарка / Заказы → Шина · старая подпись", edge_status: "unresolved" }),
   ],
 };
 
@@ -95,7 +96,7 @@ const NO_CANDIDATES: ProcessImportPreview = {
 const RESULT: ProcessImportResult = {
   process_id: "p9", participants: 2, unbound: 1, messages: 2,
   attached: 1, dangling: 1, self_messages: 0, fragments: 1, unsupported: [],
-  doc_linked: 0, doc_unresolved: 0,
+  doc_linked: 0, doc_unresolved: 0, edge_linked: 0, edge_unresolved: 0,
 };
 
 const SEQ = "sequenceDiagram\n    P1->>P2: шаг";
@@ -205,6 +206,7 @@ describe("импорт процессов: только проблемы", () =>
     expect(screen.getByRole("button", { name: /1 шаг без связи на схеме/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Не разобрана 1 строка/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /1 привязка к схеме логики не найдена/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /1 выбранная связь не найдена/ })).toBeTruthy();
 
     // Списки — по клику.
     expect(screen.queryByText("Покупатель → Биллинг, выставить счёт")).toBeNull();
@@ -214,6 +216,8 @@ describe("импорт процессов: только проблемы", () =>
     expect(screen.getByText("autonumber")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /привязка к схеме логики/ }));
     expect(screen.getByText("Ярмарка / Нет схемы")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /выбранная связь/ }));
+    expect(screen.getByText("Ярмарка / Заказы → Шина · старая подпись")).toBeTruthy();
   });
 });
 

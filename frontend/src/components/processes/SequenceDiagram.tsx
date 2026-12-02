@@ -11,6 +11,7 @@ import type { CSSProperties, ReactNode, PointerEvent as ReactPointerEvent } from
 import { createPortal } from "react-dom";
 import type { FragmentKind, NodeStatus } from "../../types";
 import { getNodeColors, STATUS_META } from "../graph/colors";
+import { STEP_BROKEN_LABEL } from "../nodeTerms";
 import { viewShows, type SchemaView } from "../schemaView";
 import { C4Glyph, IcoArrowR, IcoBrokenLink, IcoClose, IcoDoc, IcoPlus, IcoSelf } from "./icons";
 import { legMeta } from "./legMeta";
@@ -21,6 +22,9 @@ import type { FragDragGesture, ReorderGesture, RowDragGesture } from "./sequence
 import { useSizes } from "./sequence/useSizes";
 import { BPT, BROKEN, SQ, STATUS_LEG, withAlpha } from "./tokens";
 import "./processes.css";
+
+// Чем сломан шаг — словами из общего словаря (nodeTerms), как в панели шага.
+const brokenLabel = (m: SeqMessage): string => STEP_BROKEN_LABEL[m.invalidReason ?? "no_edge"];
 
 // Пустой список фрагментов по умолчанию — один объект: литерал в параметрах был бы
 // новым массивом на каждый рендер и сбивал мемо геометрии.
@@ -457,7 +461,7 @@ export default function SequenceDiagram({
           {hasTail && (
             <span className="seq-tail">
               <span className="seq-t" data-t={label.slice(cut)} />
-              {!m.valid && <span className="seq-broken seq-t" data-t={m.invalidReason === "leg_gone" ? "связь без ответа" : "связь удалена"} />}
+              {!m.valid && <span className="seq-broken seq-t" data-t={brokenLabel(m)} />}
               {m.doc != null && <span className="seq-doc"><IcoDoc s={11} /></span>}
             </span>
           )}
@@ -477,7 +481,7 @@ export default function SequenceDiagram({
       <>
         {!m.valid && (
           <span className="seq-broken" style={{ color: BROKEN.ink, background: BROKEN.soft, borderColor: BROKEN.border }}>
-            {m.invalidReason === "leg_gone" ? "связь без ответа" : "связь удалена"}
+            {brokenLabel(m)}
           </span>
         )}
         {/* Привязанная схема логики — значок документа после подписи; кликом

@@ -93,8 +93,7 @@ from app.unified_apply import (
     _choice_index,
     _free_name,
     _node_address_map,
-    _rewrite_doc_addresses,
-    _rewrite_node_addresses,
+    _rewrite_process_text,
     _synthetic_files,
     _Winner,
     _winners,
@@ -1285,8 +1284,9 @@ def _apply_processes(
                 f"процесс «{item.name}» из входа «{item.origin_label}» приехал под именем "
                 f"«{name}»: процессы не сливаются"
             )
-        text = _rewrite_doc_addresses(item.text, addresses.get(item.origin, {}))
-        text = _rewrite_node_addresses(text, participants.get(item.origin, {}))
+        text = _rewrite_process_text(
+            item.text, addresses.get(item.origin, {}), participants.get(item.origin, {})
+        )
         preview = build_process_preview(db, project.id, text, name)
         mapping = {p.alias: p.node_id for p in preview.participants}
         _, result = apply_process_import(db, project.id, text, name, mapping)
