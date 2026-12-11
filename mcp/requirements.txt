@@ -2,6 +2,6 @@
 # те же пины стоят в backend/requirements-prod.txt — сторож
 # backend/tests/test_requirements_lock.py; бампать оба файла одним коммитом.
 mcp==1.30.0
-httpx==0.28.1
+httpx==0.29.0
 # PyYAML — разбор манифеста архива в archmap_export_archive (tools.py).
 PyYAML==6.0.3
